@@ -1,0 +1,12 @@
+{
+  "servers": {
+    "fusionLocal": {
+      "type": "stdio",
+      "command": "python",
+      "args": [
+        "${workspaceFolder}/server/main.py"
+      ],
+      "cwd": "${workspaceFolder}"
+    }
+  }
+}

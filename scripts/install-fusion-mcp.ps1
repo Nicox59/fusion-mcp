@@ -3,7 +3,7 @@ param(
     [string]$PluginName = "fusion-mcp",
     [string]$MarketplacePath = (Join-Path $HOME ".agents\plugins\marketplace.json"),
     [string]$PluginInstallRoot = (Join-Path $HOME "plugins"),
-    [string]$FusionAddInsRoot = (Join-Path $env:APPDATA "Autodesk\Autodesk Fusion\API\AddIns"),
+    [string]$FusionAddInsRoot = "",
     [switch]$SkipPython,
     [switch]$SkipFusionAddIn
 )
@@ -67,7 +67,29 @@ function New-MarketplaceObject {
     }
 }
 
+function Resolve-FusionAddInsRoot {
+    param([string]$ConfiguredPath)
+
+    if ($ConfiguredPath) {
+        return $ConfiguredPath
+    }
+
+    $preferredPaths = @(
+        (Join-Path $env:APPDATA "Autodesk\Autodesk Fusion 360\API\AddIns"),
+        (Join-Path $env:APPDATA "Autodesk\Autodesk Fusion\API\AddIns")
+    )
+
+    foreach ($candidate in $preferredPaths) {
+        if (Test-Path -LiteralPath $candidate) {
+            return $candidate
+        }
+    }
+
+    return $preferredPaths[0]
+}
+
 $RepoRoot = Split-Path -Parent $PSScriptRoot
+$FusionAddInsRoot = Resolve-FusionAddInsRoot -ConfiguredPath $FusionAddInsRoot
 $PluginTarget = Join-Path $PluginInstallRoot $PluginName
 $AddInSource = Join-Path $RepoRoot "fusion_addin\FusionCodexBridge"
 $AddInTarget = Join-Path $FusionAddInsRoot "FusionCodexBridge"

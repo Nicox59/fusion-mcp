@@ -782,7 +782,7 @@ def export_stl(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def import_step(payload: dict[str, Any]) -> dict[str, Any]:
-    require_design()
+    design = require_design()
     input_path = os.path.abspath(os.path.expanduser(str(payload.get("input_path", "")).strip()))
 
     if not input_path:
@@ -792,7 +792,7 @@ def import_step(payload: dict[str, Any]) -> dict[str, Any]:
 
     import_manager = APP.importManager
     options = import_manager.createSTEPImportOptions(input_path)
-    success = bool(import_manager.importToTarget(options, APP.activeDocument))
+    success = bool(import_manager.importToTarget(options, design.rootComponent))
 
     return {
         "ok": success,
