@@ -1,4 +1,6 @@
 {
+  "id": "FusionCodexBridge",
+  "name": "FusionCodexBridge",
   "autodeskProduct": "Fusion",
   "type": "addin",
   "author": "Local developer",

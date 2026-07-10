@@ -104,6 +104,29 @@ def fusion_list_user_parameters() -> str:
 
 
 @mcp.tool(
+    description="Lists root-component solid bodies with visibility, volume, area, and bounding boxes in centimeters."
+)
+def fusion_list_bodies() -> str:
+    return pretty(client.request("GET", "/bodies"))
+
+
+@mcp.tool(
+    description="Lists faces and edges for a root-component body by index. Use edge indices for fillet/chamfer."
+)
+def fusion_list_body_topology(body_index: int = 0, max_items: int = 50) -> str:
+    return pretty(
+        client.request(
+            "POST",
+            "/bodies/topology",
+            {
+                "body_index": body_index,
+                "max_items": max_items,
+            },
+        )
+    )
+
+
+@mcp.tool(
     description=(
         "Creates or updates a Fusion user parameter in the active design. "
         "For new parameters, pass units when the expression is ambiguous."
@@ -130,6 +153,225 @@ def fusion_upsert_user_parameter(
 
 
 @mcp.tool(
+    description="Creates a centered rectangle sketch on the XY plane. Dimensions are in centimeters."
+)
+def fusion_create_rectangle_sketch(
+    width_cm: float,
+    depth_cm: float,
+    name: str = "Rectangle sketch",
+) -> str:
+    return pretty(
+        client.request(
+            "POST",
+            "/sketches/rectangle",
+            {
+                "width_cm": width_cm,
+                "depth_cm": depth_cm,
+                "name": name,
+            },
+        )
+    )
+
+
+@mcp.tool(
+    description="Creates a centered circle sketch on the XY plane. Radius is in centimeters."
+)
+def fusion_create_circle_sketch(
+    radius_cm: float,
+    name: str = "Circle sketch",
+) -> str:
+    return pretty(
+        client.request(
+            "POST",
+            "/sketches/circle",
+            {
+                "radius_cm": radius_cm,
+                "name": name,
+            },
+        )
+    )
+
+
+@mcp.tool(
+    description=(
+        "Creates a centered rectangular box on the XY plane. "
+        "Numeric dimensions are in centimeters because Fusion's API uses centimeters internally."
+    )
+)
+def fusion_create_box(
+    width_cm: float,
+    depth_cm: float,
+    height_cm: float,
+    name: str = "Box",
+) -> str:
+    return pretty(
+        client.request(
+            "POST",
+            "/geometry/box",
+            {
+                "width_cm": width_cm,
+                "depth_cm": depth_cm,
+                "height_cm": height_cm,
+                "name": name,
+            },
+        )
+    )
+
+
+@mcp.tool(
+    description=(
+        "Creates a vertical cylinder centered on the XY plane. "
+        "Numeric dimensions are in centimeters because Fusion's API uses centimeters internally."
+    )
+)
+def fusion_create_cylinder(
+    radius_cm: float,
+    height_cm: float,
+    name: str = "Cylinder",
+) -> str:
+    return pretty(
+        client.request(
+            "POST",
+            "/geometry/cylinder",
+            {
+                "radius_cm": radius_cm,
+                "height_cm": height_cm,
+                "name": name,
+            },
+        )
+    )
+
+
+@mcp.tool(
+    description=(
+        "Extrudes a profile from a root-component sketch by index. "
+        "operation may be new_body, join, cut, or intersect. Distance is in centimeters."
+    )
+)
+def fusion_extrude_profile(
+    sketch_index: int,
+    distance_cm: float,
+    profile_index: int = 0,
+    operation: str = "new_body",
+    name: str = "",
+) -> str:
+    return pretty(
+        client.request(
+            "POST",
+            "/features/extrude",
+            {
+                "sketch_index": sketch_index,
+                "profile_index": profile_index,
+                "distance_cm": distance_cm,
+                "operation": operation,
+                "name": name,
+            },
+        )
+    )
+
+
+@mcp.tool(
+    description="Cuts a simple vertical circular hole from the XY plane at x/y. Dimensions are in centimeters."
+)
+def fusion_create_hole(
+    diameter_cm: float,
+    depth_cm: float,
+    x_cm: float = 0.0,
+    y_cm: float = 0.0,
+    name: str = "Hole",
+) -> str:
+    return pretty(
+        client.request(
+            "POST",
+            "/features/hole",
+            {
+                "diameter_cm": diameter_cm,
+                "depth_cm": depth_cm,
+                "x_cm": x_cm,
+                "y_cm": y_cm,
+                "name": name,
+            },
+        )
+    )
+
+
+@mcp.tool(
+    description="Adds a constant-radius fillet to body edges by index. Use fusion_list_body_topology first."
+)
+def fusion_fillet_edges(
+    edge_indices: list[int],
+    radius_cm: float,
+    body_index: int = 0,
+) -> str:
+    return pretty(
+        client.request(
+            "POST",
+            "/features/fillet",
+            {
+                "body_index": body_index,
+                "edge_indices": edge_indices,
+                "radius_cm": radius_cm,
+            },
+        )
+    )
+
+
+@mcp.tool(
+    description="Adds an equal-distance chamfer to body edges by index. Use fusion_list_body_topology first."
+)
+def fusion_chamfer_edges(
+    edge_indices: list[int],
+    distance_cm: float,
+    body_index: int = 0,
+) -> str:
+    return pretty(
+        client.request(
+            "POST",
+            "/features/chamfer",
+            {
+                "body_index": body_index,
+                "edge_indices": edge_indices,
+                "distance_cm": distance_cm,
+            },
+        )
+    )
+
+
+@mcp.tool(
+    description="Assigns a named Fusion appearance to a root-component body by index."
+)
+def fusion_set_body_appearance(
+    appearance_name: str,
+    body_index: int = 0,
+) -> str:
+    return pretty(
+        client.request(
+            "POST",
+            "/appearances/body",
+            {
+                "body_index": body_index,
+                "appearance_name": appearance_name,
+            },
+        )
+    )
+
+
+@mcp.tool(
+    description="Creates a new empty component occurrence under the root component."
+)
+def fusion_create_component(name: str = "Component") -> str:
+    return pretty(
+        client.request(
+            "POST",
+            "/components",
+            {
+                "name": name,
+            },
+        )
+    )
+
+
+@mcp.tool(
     description="Exports the active Fusion design to a STEP file at the provided path."
 )
 def fusion_export_step(output_path: str, overwrite: bool = False) -> str:
@@ -140,6 +382,37 @@ def fusion_export_step(output_path: str, overwrite: bool = False) -> str:
             {
                 "output_path": output_path,
                 "overwrite": overwrite,
+            },
+        )
+    )
+
+
+@mcp.tool(
+    description="Exports the root component of the active Fusion design to an STL file."
+)
+def fusion_export_stl(output_path: str, overwrite: bool = False) -> str:
+    return pretty(
+        client.request(
+            "POST",
+            "/exports/stl",
+            {
+                "output_path": output_path,
+                "overwrite": overwrite,
+            },
+        )
+    )
+
+
+@mcp.tool(
+    description="Imports a STEP file into the active Fusion document."
+)
+def fusion_import_step(input_path: str) -> str:
+    return pretty(
+        client.request(
+            "POST",
+            "/imports/step",
+            {
+                "input_path": input_path,
             },
         )
     )

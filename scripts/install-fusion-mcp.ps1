@@ -121,7 +121,7 @@ if (-not $marketplace.interface) {
     $marketplace | Add-Member -NotePropertyName interface -NotePropertyValue ([pscustomobject]@{ displayName = "Personal" })
 }
 
-if (-not $marketplace.plugins) {
+if (-not ($marketplace.PSObject.Properties.Name -contains "plugins")) {
     $marketplace | Add-Member -NotePropertyName plugins -NotePropertyValue @()
 }
 
