@@ -44,6 +44,35 @@ pip install -r requirements.txt
 
 This repository already contains the plugin source. If you want to install it through Codex's local plugin flow, place the folder `fusion-mcp` under your Codex plugins directory and add it to a marketplace, or use the same files as the source for your existing local marketplace setup.
 
+## AI-friendly install on Windows
+
+If a user or AI agent has this repository locally, the fastest setup path is:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\install-fusion-mcp.ps1
+```
+
+That script:
+
+- copies the plugin into `~/plugins/fusion-mcp`
+- updates `~/.agents/plugins/marketplace.json`
+- installs `requirements.txt`
+- copies the Fusion add-in into `%APPDATA%\Autodesk\Autodesk Fusion\API\AddIns\FusionCodexBridge`
+
+This makes the repo much easier to install from natural language, because an agent only needs to locate the repo and run that one command.
+
+If you only want to register the Codex plugin without copying the Fusion add-in, run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\install-fusion-mcp.ps1 -SkipFusionAddIn
+```
+
+After installation:
+
+1. Restart Codex or reopen the plugin picker if the plugin is not visible yet.
+2. Open Fusion 360.
+3. Run `FusionCodexBridge` from **Utilities > Add-Ins > Scripts and Add-Ins**.
+
 ## Notes
 
 - `fusion_run_script` executes Python inside Fusion with full API access. Use only trusted code.
