@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "fusion-local": {
+      "type": "stdio",
+      "command": "python",
+      "args": [
+        "./server/main.py"
+      ],
+      "cwd": "./"
+    }
+  }
+}

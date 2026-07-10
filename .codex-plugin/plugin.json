@@ -1,0 +1,26 @@
+{
+  "name": "fusion-mcp",
+  "version": "0.1.0",
+  "description": "Codex plugin that connects Autodesk Fusion 360 to a local MCP bridge.",
+  "author": {
+    "name": "Local developer"
+  },
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Fusion MCP",
+    "shortDescription": "Control Autodesk Fusion 360 from Codex.",
+    "longDescription": "Adds Fusion 360 inspection and automation tools to Codex through a local Fusion bridge.",
+    "developerName": "Local developer",
+    "category": "Productivity",
+    "capabilities": [
+      "Read",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "Inspect the active Fusion design and summarize it.",
+      "Update a Fusion parameter and export the design as STEP.",
+      "Run a small Fusion API script to automate a modeling task."
+    ]
+  }
+}
