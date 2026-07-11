@@ -18,23 +18,187 @@ El servidor MCP se comunica con el add-in de Fusion por HTTP. El add-in se encar
 - `fusion_list_documents`
 - `fusion_active_design_summary`
 - `fusion_list_user_parameters`
+- `fusion_list_all_parameters`
+- `fusion_find_entities`
+- `fusion_resolve_entity_token`
 - `fusion_list_bodies`
+- `fusion_list_surface_bodies`
+- `fusion_list_mesh_bodies`
+- `fusion_list_sketches`
+- `fusion_list_sketch_curves`
+- `fusion_inspect_sketch`
+- `fusion_list_components`
+- `fusion_list_construction_planes`
+- `fusion_list_construction_geometry`
+- `fusion_list_available_appearances`
 - `fusion_list_body_topology`
 - `fusion_upsert_user_parameter`
+- `fusion_delete_user_parameter`
 - `fusion_create_rectangle_sketch`
 - `fusion_create_circle_sketch`
+- `fusion_create_line_sketch`
+- `fusion_create_arc_sketch`
+- `fusion_create_polyline_sketch`
+- `fusion_create_polygon_sketch`
+- `fusion_create_slot_sketch`
+- `fusion_offset_sketch_curves`
+- `fusion_add_sketch_constraint`
+- `fusion_add_sketch_dimension`
+- `fusion_create_offset_construction_plane`
+- `fusion_create_midplane`
+- `fusion_create_angled_construction_plane`
+- `fusion_create_construction_point_from_sketch_point`
+- `fusion_create_construction_axis_by_two_points`
+- `fusion_create_construction_plane_by_three_points`
+- `fusion_rename_construction_entity`
+- `fusion_delete_construction_entity`
+- `fusion_revolve_profile`
+- `fusion_sweep_profile`
+- `fusion_loft_profiles`
+- `fusion_scale_bodies`
+- `fusion_split_body`
+- `fusion_draft_faces`
+- `fusion_thread_faces`
+- `fusion_thicken_faces`
+- `fusion_replace_faces`
+- `fusion_patch_profile`
+- `fusion_stitch_surface_bodies`
+- `fusion_unstitch_faces`
+- `fusion_extend_surface_edges`
+- `fusion_create_ruled_surface`
+- `fusion_untrim_surface_faces`
+- `fusion_trim_surfaces`
+- `fusion_rename_mesh_body`
+- `fusion_set_mesh_body_visibility`
+- `fusion_delete_mesh_body`
+- `fusion_import_mesh`
+- `fusion_convert_mesh_to_brep`
+- `fusion_reduce_mesh`
+- `fusion_repair_mesh`
+- `fusion_combine_mesh_bodies`
+- `fusion_list_sheet_metal_rules`
+- `fusion_create_sheet_metal_rule`
+- `fusion_activate_sheet_metal_rule`
+- `fusion_create_open_hem`
+- `fusion_create_sheet_metal_rip`
 - `fusion_create_box`
+- `fusion_create_plate_with_holes`
 - `fusion_create_cylinder`
 - `fusion_extrude_profile`
 - `fusion_create_hole`
 - `fusion_fillet_edges`
 - `fusion_chamfer_edges`
+- `fusion_combine_bodies`
+- `fusion_shell_body`
+- `fusion_mirror_bodies`
+- `fusion_rectangular_pattern_bodies`
+- `fusion_circular_pattern_bodies`
+- `fusion_translate_bodies`
+- `fusion_rotate_bodies`
+- `fusion_rename_sketch`
+- `fusion_set_sketch_visibility`
+- `fusion_delete_sketch`
+- `fusion_delete_body`
 - `fusion_set_body_appearance`
+- `fusion_rename_body`
+- `fusion_set_body_visibility`
+- `fusion_rename_construction_plane`
+- `fusion_delete_construction_plane`
 - `fusion_create_component`
+- `fusion_list_component_entities`
+- `fusion_rename_component`
+- `fusion_set_component_visibility`
+- `fusion_activate_component`
+- `fusion_delete_component`
+- `fusion_translate_component`
+- `fusion_create_box_in_component`
+- `fusion_create_cylinder_in_component`
+- `fusion_extrude_component_profile`
+- `fusion_list_assembly_tree`
+- `fusion_list_occurrence_entities`
+- `fusion_create_nested_component`
+- `fusion_move_occurrence_to_component`
+- `fusion_translate_occurrence`
+- `fusion_activate_manufacture_workspace`
+- `fusion_manufacture_status`
+- `fusion_list_cam_setups`
+- `fusion_create_milling_setup`
+- `fusion_list_cam_strategies`
+- `fusion_generate_toolpaths`
+- `fusion_list_cam_parameters`
+- `fusion_set_cam_parameter`
+- `fusion_rename_cam_setup`
+- `fusion_delete_cam_setup`
+- `fusion_rename_cam_operation`
+- `fusion_set_cam_operation_suppression`
+- `fusion_delete_cam_operation`
+- `fusion_drawing_status`
+- `fusion_export_drawing_pdf`
+- `fusion_list_workspaces`
+- `fusion_activate_workspace`
+- `fusion_viewport_status`
+- `fusion_set_camera`
+- `fusion_capture_viewport`
+- `fusion_start_local_render`
+- `fusion_list_render_jobs`
+- `fusion_create_document`
+- `fusion_list_cloud_projects`
+- `fusion_save_document_as`
+- `fusion_activate_document`
+- `fusion_save_document`
+- `fusion_close_document`
+- `fusion_list_timeline`
+- `fusion_rename_timeline_object`
+- `fusion_set_timeline_suppression`
+- `fusion_delete_timeline_object`
+- `fusion_inspect_timeline_dependencies`
 - `fusion_export_step`
 - `fusion_export_stl`
 - `fusion_import_step`
+- `fusion_export_sketch_dxf`
+- `fusion_import_dxf`
+- `fusion_export_cad`
+- `fusion_import_cad`
 - `fusion_run_script`
+
+Las tools de creacion de sketch pueden trabajar sobre planos de origen (`xy`, `xz`, `yz`) o sobre un plano de construccion personalizado usando `construction_plane_index`.
+
+`fusion_find_entities` busca bodies, sketches, componentes y planos personalizados por nombre. Admite `exact`, `contains` y `fuzzy`, y devuelve el selector con el indice que esperan las demas tools.
+
+Las respuestas de inspeccion incluyen `entityToken` cuando Fusion lo soporta. `fusion_resolve_entity_token` permite recuperar la entidad y su indice actual despues de cambios en el timeline.
+
+Para agregar constraints o cotas, usa primero `fusion_list_sketch_curves` y `fusion_inspect_sketch`. `fusion_add_sketch_constraint` cubre horizontal, vertical, paralelo, perpendicular, igual, tangente, concentrico y colineal. `fusion_add_sketch_dimension` cubre longitud de linea, diametro y radio mediante expresiones de Fusion.
+
+`fusion_save_document` guarda una nueva version de un documento previamente guardado. Para el primer guardado o para crear una copia usa `fusion_list_cloud_projects` y luego `fusion_save_document_as` con el `project_id` y la ruta de una carpeta existente en Fusion Team.
+
+Las tools de timeline pueden afectar features y geometria dependiente. Conviene ejecutar `fusion_list_timeline` antes de suprimir o borrar un elemento.
+`fusion_inspect_timeline_dependencies` devuelve features enlazadas y relaciones entre parametros asociados al elemento.
+
+Los errores HTTP conservan ahora el mensaje detallado generado dentro de Fusion. Si el bridge no esta activo, Codex indica directamente como iniciar `FusionCodexBridge`.
+
+`fusion_thread_faces`, `fusion_thicken_faces` y `fusion_replace_faces` trabajan con indices obtenidos desde `fusion_list_body_topology`. Fusion no ofrece actualmente una API publica para crear Rib/Web; `RibFeatures` solo permite inspeccionar features existentes.
+
+`fusion_export_cad` y `fusion_import_cad` admiten `iges`, `sat` y `smt`. Para DXF se usan tools separadas porque el formato se aplica a sketches y planos 2D.
+
+Las operaciones dentro de componentes no raiz cubren caja, cilindro y extrude de perfiles. Para ensamblajes anidados usa `fusion_list_assembly_tree`: devuelve `fullPathName`, el selector estable que consumen las tools de inspeccion, creacion, movimiento y traslacion de occurrences anidados.
+
+Surface permite listar superficies, patch, stitch, unstitch, extend, ruled surface, trim, untrim y reutilizar `fusion_thicken_faces`. En `fusion_trim_surfaces`, usa primero `selected_cell_indices=[]` para obtener la vista previa de indices y luego repite la llamada con las celdas que deben eliminarse.
+
+Mesh permite importar STL/OBJ/3MF, inspeccionar y administrar bodies, ademas de convertir, reducir, reparar y combinar. Las cuatro operaciones de modificacion usan APIs preview de Autodesk y pueden no estar disponibles en todas las instalaciones; en ese caso la tool devuelve una instruccion guiada.
+
+El mapeo inicial de Sheet Metal cubre reglas, activacion de reglas, hem abierto y rip sobre un cuerpo de chapa existente. Autodesk no expone actualmente creacion de base flange/flange en la API publica.
+
+Manufacture permite activar el workspace, inspeccionar setups/operaciones/parametros, crear setups de fresado, editar expresiones CAM, renombrar/suprimir/borrar elementos, descubrir estrategias compatibles con la licencia y arrancar la generacion asincrona de toolpaths. La creacion de operaciones CAM concretas y el postprocesado NC siguen pendientes porque requieren herramientas, maquina y post especificos.
+
+Drawing permite inspeccionar el documento/hoja activa y exportar todas las hojas o un rango a PDF. La API publica de Drawing no expone todavia una coleccion completa para crear y editar programaticamente todas las hojas, vistas y anotaciones.
+
+Render/Animation incluye lectura y control de camara, capturas del viewport, render local asincrono y seguimiento de jobs. Se pueden producir secuencias cambiando camara o parametros entre renders; el ensamblado final de video queda fuera de Fusion.
+
+`fusion_list_workspaces` y `fusion_activate_workspace` permiten descubrir y activar workspaces por ID. En Simulation esto solo cubre navegacion: Autodesk no publica actualmente un modelo de API para crear y resolver estudios equivalente a `adsk.cam`.
+
+`fusion_split_body` hoy usa como herramienta de corte un plano de origen o un plano de construccion existente. Mas adelante se puede extender a perfiles, caras o cuerpos como splitting tool.
+
+`fusion_draft_faces` aplica draft sobre caras de un body usando un plano neutral. Lo normal es usar `fusion_list_body_topology` primero para obtener los `face_indices`.
 
 ## Requisitos
 
