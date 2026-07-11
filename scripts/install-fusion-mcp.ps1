@@ -4,6 +4,7 @@ param(
     [string]$MarketplacePath = (Join-Path $HOME ".agents\plugins\marketplace.json"),
     [string]$PluginInstallRoot = (Join-Path $HOME "plugins"),
     [string]$FusionAddInsRoot = "",
+    [string]$CredentialPath = (Join-Path $env:LOCALAPPDATA "FusionMCP\credentials.json"),
     [switch]$SkipPython,
     [switch]$SkipFusionAddIn
 )
@@ -67,6 +68,102 @@ function New-MarketplaceObject {
     }
 }
 
+function Protect-PrivatePath {
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    $item = Get-Item -LiteralPath $Path
+    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+    $security = Get-Acl -LiteralPath $Path
+    $accessRules = @($security.Access)
+    $isAlreadyPrivate = $security.AreAccessRulesProtected -and $accessRules.Count -eq 1
+    if ($isAlreadyPrivate) {
+        try {
+            $ruleIdentity = $accessRules[0].IdentityReference.Translate(
+                [System.Security.Principal.SecurityIdentifier]
+            )
+            $isAlreadyPrivate = $ruleIdentity -eq $identity
+        } catch {
+            $isAlreadyPrivate = $false
+        }
+    }
+    if ($isAlreadyPrivate) {
+        return
+    }
+
+    $security.SetAccessRuleProtection($true, $false)
+
+    foreach ($existingRule in @($security.Access)) {
+        [void]$security.RemoveAccessRuleAll($existingRule)
+    }
+
+    if ($item.PSIsContainer) {
+        $inheritance = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor `
+            [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
+        $rule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+            $identity,
+            [System.Security.AccessControl.FileSystemRights]::FullControl,
+            $inheritance,
+            [System.Security.AccessControl.PropagationFlags]::None,
+            [System.Security.AccessControl.AccessControlType]::Allow
+        )
+    } else {
+        $rule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+            $identity,
+            [System.Security.AccessControl.FileSystemRights]::FullControl,
+            [System.Security.AccessControl.AccessControlType]::Allow
+        )
+    }
+
+    $security.AddAccessRule($rule)
+    Set-Acl -LiteralPath $Path -AclObject $security
+}
+
+function New-SecureToken {
+    $bytes = New-Object byte[] 32
+    $generator = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try {
+        $generator.GetBytes($bytes)
+    } finally {
+        $generator.Dispose()
+    }
+    return -join ($bytes | ForEach-Object { $_.ToString("x2") })
+}
+
+function Ensure-FusionMcpCredentials {
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    $credentialDirectory = Split-Path -Parent $Path
+    Ensure-Directory -Path $credentialDirectory
+    Protect-PrivatePath -Path $credentialDirectory
+
+    $token = ""
+    $createdAt = ""
+    if (Test-Path -LiteralPath $Path) {
+        try {
+            $existing = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
+            if ($existing.token -is [string] -and $existing.token.Length -ge 32) {
+                $token = $existing.token
+                $createdAt = [string]$existing.createdAt
+            }
+        } catch {
+            Write-Warning "Existing Fusion MCP credentials were invalid and will be replaced."
+        }
+    }
+
+    if (-not $token) {
+        $token = New-SecureToken
+        $createdAt = (Get-Date).ToUniversalTime().ToString("o")
+    }
+
+    $credentials = [ordered]@{
+        schemaVersion = 1
+        token = $token
+        createdAt = $createdAt
+    }
+    $credentials | ConvertTo-Json | Set-Content -LiteralPath $Path -Encoding UTF8
+    Protect-PrivatePath -Path $Path
+}
+
 function Resolve-FusionAddInsRoot {
     param([string]$ConfiguredPath)
 
@@ -110,6 +207,7 @@ foreach ($path in $requiredPaths) {
 
 Ensure-Directory -Path (Split-Path -Parent $MarketplacePath)
 Ensure-Directory -Path $PluginInstallRoot
+Ensure-FusionMcpCredentials -Path $CredentialPath
 
 Sync-Directory -Source $RepoRoot -Destination $PluginTarget -ExcludeDirs @(".git", "__pycache__", ".venv", ".pytest_cache")
 
@@ -188,6 +286,7 @@ Write-Host ""
 Write-Host "Fusion MCP installed." -ForegroundColor Green
 Write-Host "Plugin path: $PluginTarget"
 Write-Host "Marketplace: $MarketplacePath"
+Write-Host "Credentials: $CredentialPath"
 if (-not $SkipFusionAddIn) {
     Write-Host "Fusion add-in: $AddInTarget"
 }

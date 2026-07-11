@@ -13,11 +13,14 @@ La idea es usar este archivo como referencia viva. Cada vez que agreguemos nueva
 
 Tener Fusion 360 ampliamente mapeado a traves de MCP, con prioridad en:
 
-1. diseno paramétrico y modelado solido
-2. sketches y geometria de referencia
-3. componentes y documentos
-4. ergonomia para agentes
-5. workspaces avanzados
+1. seguridad y confiabilidad para uso local
+2. diseno parametrico y modelado solido
+3. sketches y geometria de referencia
+4. componentes, ensamblajes y documentos
+5. ergonomia para agentes
+6. workspaces avanzados
+
+La meta realista es cubrir de forma segura y comprobada toda la API publica de Fusion. No se considera posible alcanzar paridad absoluta con la interfaz mientras Autodesk mantenga funciones sin API publica.
 
 ## Estado actual
 
@@ -28,6 +31,75 @@ Tener Fusion 360 ampliamente mapeado a traves de MCP, con prioridad en:
 - [x] Instalador para Windows
 - [x] Registro en Codex y VS Code
 - [x] Tool de escape hatch con `fusion_run_script`
+
+### Estado de producto
+
+- [x] 157 tools MCP unicas
+- [x] Bridge fuente version `0.7.0`
+- [x] Instalacion automatica del servidor y add-in
+- [ ] Recargar `FusionCodexBridge` y confirmar `0.7.0` en `/health`
+- [ ] Ejecutar smoke tests reales de todas las familias de tools en Fusion
+- [ ] Alcanzar criterios de produccion definidos al final de este documento
+
+### Seguridad y confiabilidad
+
+- [x] Generar un token aleatorio por PC desde el instalador
+- [x] Guardar credenciales fuera del repositorio con permisos solo para el usuario
+- [x] Enviar el token desde MCP y validarlo en cada request del bridge
+- [x] Rechazar requests sin token o con token incorrecto
+- [ ] Hacer `fusion_run_script` opt-in y desactivarlo por defecto
+- [ ] Agregar limite de tamano para payloads HTTP
+- [ ] Restringir o confirmar rutas de lectura y escritura fuera del workspace
+- [ ] Registrar auditoria de operaciones destructivas sin guardar secretos
+- [ ] Definir permisos `read`, `write`, `delete`, `filesystem`, `cam_post` y `script`
+
+La autenticacion debe ser transparente: en una instalacion existente solo se vuelve a ejecutar `install-fusion-mcp.ps1`, se reinicia Codex y se recarga el add-in.
+
+### Versionado y compatibilidad
+
+- [x] Sincronizar version en bridge, manifiesto del add-in y `plugin.json`
+- [ ] Agregar version de protocolo al endpoint `/health`
+- [ ] Impedir que MCP use un bridge incompatible y entregar un error guiado
+- [ ] Activar el add-in al inicio o permitir configurarlo desde el instalador
+- [ ] Detectar version de Fusion, Python embebido y capacidades preview
+- [ ] Agregar changelog y proceso de release
+- [ ] Agregar instalacion, actualizacion y desinstalacion idempotentes
+- [ ] Cambiar la copia del instalador para eliminar archivos obsoletos de versiones anteriores
+
+### Pruebas y calidad
+
+- [ ] Crear tests unitarios para validadores, selectores y serializadores
+- [ ] Crear un bridge simulado para probar las 157 tools sin abrir Fusion
+- [ ] Crear tests de contrato MCP -> HTTP -> respuesta
+- [ ] Crear smoke tests contra un documento de Fusion desechable
+- [ ] Crear fixtures para Design, Assembly, Sheet Metal, Mesh, CAM y Drawing
+- [ ] Probar errores, indices invalidos, documentos vacios y operaciones parciales
+- [ ] Agregar CI con compilacion, lint, type-check, rutas, schemas y documentacion
+- [ ] Mantener una matriz de compatibilidad por version de Fusion
+- [ ] No marcar una tool como completa hasta probarla dentro de Fusion real
+
+### Transacciones y trabajos largos
+
+- [ ] Agrupar operaciones compuestas en una sola accion de Undo
+- [ ] Implementar rollback cuando una operacion compuesta falla
+- [ ] Agregar `dry_run` para operaciones destructivas cuando sea viable
+- [ ] Agregar confirmacion para borrar, cerrar sin guardar y postprocesar CNC
+- [ ] Asignar IDs persistentes a toolpaths, renders, animaciones y exports largos
+- [ ] Consultar progreso, resultado y error de trabajos asincronos
+- [ ] Permitir cancelacion real despues de un timeout
+- [ ] Evitar que una operacion siga modificando Fusion despues de que MCP informe timeout
+- [ ] Definir comportamiento seguro ante requests concurrentes
+
+### Arquitectura y mantenibilidad
+
+- [ ] Dividir `server/main.py` por dominios
+- [ ] Dividir `FusionCodexBridge.py` por dominios
+- [ ] Reemplazar la cadena de rutas por un registro declarativo de endpoints
+- [ ] Definir schemas compartidos para requests y responses
+- [ ] Generar automaticamente tools, rutas y lista del README desde un registro comun
+- [ ] Agregar respuestas estandarizadas con `ok`, `data`, `warnings`, `job` y `error`
+- [ ] Mantener compatibilidad hacia atras o documentar migraciones
+- [ ] Agregar logs estructurados y diagnostico descargable
 
 ### Contexto e inspeccion
 
@@ -261,11 +333,20 @@ Tener Fusion 360 ampliamente mapeado a traves de MCP, con prioridad en:
 - [x] `fusion_rename_cam_operation`
 - [x] `fusion_set_cam_operation_suppression`
 - [x] `fusion_delete_cam_operation`
+- [x] `fusion_list_document_cam_tools`
+- [x] `fusion_list_cam_tool_library`
+- [x] `fusion_create_cam_operation`
+- [x] `fusion_list_cam_post_processors`
+- [x] `fusion_list_nc_programs`
+- [x] `fusion_create_nc_program`
+- [x] `fusion_postprocess_nc_program`
+- [x] `fusion_list_cam_machines`
+- [x] `fusion_assign_cam_machine`
 - [x] mapeo inicial de setups y toolpaths
 - [x] inspeccion y edicion generica de parametros CAM
 - [x] administracion basica de setups y operaciones
-- [ ] crear operaciones CAM concretas con herramientas y parametros
-- [ ] maquinas, posts, NC Programs y postprocesado
+- [x] crear operaciones CAM concretas con herramientas y parametros
+- [x] maquinas, posts, NC Programs y postprocesado
 
 #### Drawing
 
@@ -286,8 +367,9 @@ Tener Fusion 360 ampliamente mapeado a traves de MCP, con prioridad en:
 - [x] `fusion_capture_viewport`
 - [x] `fusion_start_local_render`
 - [x] `fusion_list_render_jobs`
+- [x] `fusion_capture_parameter_animation`
 - [x] mapeo inicial de camara, capturas y render local asincrono
-- [ ] helper de secuencia de frames parametrica
+- [x] helper de secuencia de frames parametrica
 
 ## Resumen realista del alcance
 
@@ -348,15 +430,127 @@ Todavia no es un "Fusion completo mapeado". Para acercarnos a eso, lo mas razona
 
 ## Siguiente bloque sugerido
 
-Si queremos maximizar valor rapido, el siguiente bloque deberia ser:
+El siguiente bloque debe priorizar seguridad y confiabilidad antes de aumentar la cantidad de tools:
 
-1. operaciones CAM concretas y bibliotecas de herramientas
-2. maquinas, posts y NC Programs
-3. helper parametrico para secuencias de render
-4. mas operaciones por componente anidado
-5. auditar nuevas versiones de la API para Simulation, Drawing, Rib y Sheet Metal
+1. autenticacion automatica con token local
+2. sincronizacion de versiones y handshake de protocolo
+3. tests unitarios y bridge simulado
+4. smoke tests contra Fusion real
+5. transacciones, rollback y seguimiento de trabajos largos
 
-Las limitaciones que sigan sin API publica deben mantenerse visibles y no marcarse como implementadas.
+Despues de completar P0, continuar con la cobertura funcional siguiente.
+
+## Cobertura funcional faltante
+
+### Sketch avanzado
+
+- [ ] splines, elipses, conicas y texto
+- [ ] project, intersect y project-to-surface
+- [ ] trim, extend, fillet y chamfer de curvas
+- [ ] mirror, pattern, move y copy de entidades
+- [ ] constraints coincident, midpoint, symmetry, fix, smooth y curvature
+- [ ] cotas horizontales, verticales, angulares y entre puntos/curvas
+- [ ] editar y borrar constraints y cotas individualmente
+
+### Design y modelado
+
+- [ ] boundary fill y seleccion de celdas
+- [ ] split face y silhouette split
+- [ ] delete face, surface delete face y merge faces
+- [ ] emboss y derive
+- [ ] copy/paste y cut/paste bodies
+- [ ] editar inputs de features existentes de forma dedicada
+- [ ] materiales fisicos y apariencias por cara
+- [ ] Plastic, Boss y Snap Fit donde la API publica lo permita
+- [ ] Form/T-Spline y volumetric donde la API publica lo permita
+- [ ] configuraciones: tablas, filas, columnas, temas y activacion
+
+### Ensamblajes
+
+- [ ] joints y joint origins
+- [ ] as-built joints
+- [ ] rigid groups y grounding
+- [ ] limites de movimiento y motion links
+- [ ] contactos y contact sets
+- [ ] analisis de interferencias
+- [ ] componentes externos, insert, replace y break link
+- [ ] soportar design intent `part`, `assembly` e `hybrid`
+- [ ] nuevas assembly constraints cuando la API deje de ser preview
+
+### Inspeccion e ingenieria
+
+- [ ] medicion entre puntos, caras, ejes y cuerpos
+- [ ] masa, densidad, centro de gravedad e inercias
+- [ ] area, perimetro y centroides de perfiles
+- [ ] curvature, draft y thickness analysis donde exista API
+- [ ] secciones y named views
+- [ ] PMI, tolerancias y anotaciones 3D donde exista API
+
+### Documentos y Fusion Team
+
+- [ ] exportar F3D, OBJ, 3MF, USD y flat-pattern DXF
+- [ ] importar Fusion Archive y formatos adicionales soportados
+- [ ] listar, abrir, copiar, mover y borrar DataFiles
+- [ ] crear y administrar carpetas cloud
+- [ ] versiones, milestones y descripciones
+- [ ] referencias externas, update y advance-to-latest
+- [ ] configuraciones de archivos y library items
+
+### Surface, Mesh y Sheet Metal
+
+- [ ] offset surface y operaciones de superficie adicionales
+- [ ] remesh, separate, remove, reverse normals y face groups
+- [ ] exportacion mesh con calidad y unidades configurables
+- [ ] flat pattern, unfold/refold y exportacion DXF
+- [ ] bends, corner closure y gestion avanzada de reglas
+- [ ] base flange/flange cuando Autodesk publique creacion por API
+
+### Manufacture avanzado
+
+- [ ] setups dedicados para turning, jet y additive
+- [ ] seleccion geometrica CAM: contours, pockets, holes, avoid y fixtures
+- [ ] reconocimiento de agujeros, pockets y engravings
+- [ ] templates CAM, folders y patterns
+- [ ] setup sheets y simulacion de toolpaths donde exista API
+- [ ] crear y editar tools, holders y presets
+- [ ] manufacturing models y arrange
+- [ ] operaciones inspection y probing
+- [ ] administrar parametros de posts y NC Programs existentes
+- [ ] seguimiento y cancelacion de toolpaths y postprocesado
+
+### Drawing, Render y Electronics
+
+- [ ] ampliar exportaciones de Drawing si Autodesk agrega formatos publicos
+- [ ] crear/editar sheets, views, dimensions y annotations cuando exista API
+- [ ] scene settings, environments, lights y render configuration
+- [ ] cancelar y persistir jobs de render
+- [ ] mapear Electronics: documentos, componentes, exportaciones y propiedades
+
+### Limites de la API publica
+
+- [ ] Simulation: crear, resolver e inspeccionar estudios
+- [ ] Drawing: edicion completa de hojas, vistas y anotaciones
+- [ ] Rib/Web: creacion de features
+- [ ] Sheet Metal: creacion completa de base flange/flange
+
+Estas tareas permanecen abiertas y bloqueadas hasta que Autodesk publique APIs estables. Deben revisarse en cada release de Fusion, pero no implementarse mediante automatizacion fragil de la interfaz.
+
+## Criterios de herramienta completa
+
+El proyecto puede considerarse una herramienta completa para la API publica cuando:
+
+- [x] todas las requests requieren autenticacion local
+- [ ] `fusion_run_script` esta aislado y desactivado por defecto
+- [ ] manifiestos, servidor y bridge comparten version y protocolo
+- [ ] todas las tools tienen tests de contrato
+- [ ] las operaciones criticas tienen pruebas reales en Fusion
+- [ ] las operaciones compuestas tienen Undo o rollback
+- [ ] los trabajos largos tienen progreso, resultado y cancelacion
+- [ ] la documentacion se genera desde el mismo registro que las tools
+- [ ] las familias publicas prioritarias de Design, Assembly, CAM y Files estan mapeadas
+- [ ] los limites sin API estan documentados y se degradan de forma guiada
+- [ ] instalacion, actualizacion y desinstalacion son reproducibles
+- [ ] existe un proceso de release y una matriz de compatibilidad
 
 ## Regla para seguir avanzando
 
@@ -366,3 +560,5 @@ Cada vez que terminemos una tanda de tools:
 2. agregarlo al `README`
 3. reinstalar el plugin
 4. probarlo contra Fusion real
+5. agregar o actualizar tests
+6. verificar seguridad, version y compatibilidad

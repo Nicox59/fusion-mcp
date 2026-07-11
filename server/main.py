@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -10,6 +11,37 @@ from mcp.server.fastmcp import FastMCP
 
 DEFAULT_BRIDGE_URL = os.environ.get("FUSION_BRIDGE_URL", "http://127.0.0.1:19851").rstrip("/")
 DEFAULT_TIMEOUT_SECONDS = float(os.environ.get("FUSION_BRIDGE_TIMEOUT", "120"))
+
+
+def default_credentials_file() -> Path:
+    configured = os.environ.get("FUSION_MCP_CREDENTIALS_FILE", "").strip()
+    if configured:
+        return Path(configured).expanduser().resolve()
+    local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+    if local_app_data:
+        return Path(local_app_data) / "FusionMCP" / "credentials.json"
+    return Path.home() / ".fusion-mcp" / "credentials.json"
+
+
+def load_auth_token() -> str:
+    environment_token = os.environ.get("FUSION_MCP_TOKEN", "").strip()
+    if environment_token:
+        return environment_token
+    credentials_path = default_credentials_file()
+    try:
+        with credentials_path.open("r", encoding="utf-8-sig") as credentials_file:
+            credentials = json.load(credentials_file)
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(
+            "Fusion MCP credentials are unavailable. Re-run scripts/install-fusion-mcp.ps1, "
+            f"then restart Codex and Fusion. Expected credentials file: {credentials_path}"
+        ) from exc
+    token = credentials.get("token", "") if isinstance(credentials, dict) else ""
+    if not isinstance(token, str) or len(token.strip()) < 32:
+        raise RuntimeError(
+            f"Fusion MCP credentials are invalid: {credentials_path}. Re-run the installer to repair them."
+        )
+    return token.strip()
 
 
 class FusionBridgeClient:
@@ -25,6 +57,7 @@ class FusionBridgeClient:
                 method=method,
                 url=url,
                 json=payload,
+                headers={"Authorization": f"Bearer {load_auth_token()}"},
                 timeout=self.timeout_seconds,
             )
         except httpx.HTTPError as exc:
@@ -2165,6 +2198,176 @@ def fusion_delete_cam_operation(setup_index: int = 0, operation_index: int = 0) 
     )
 
 
+@mcp.tool(description="Lists tools already copied into the active CAM document tool library.")
+def fusion_list_document_cam_tools(max_items: int = 500) -> str:
+    return pretty(client.request("POST", "/manufacture/tools/document", {"max_items": max_items}))
+
+
+@mcp.tool(description="Lists tools from a Fusion CAM tool-library URL, including the built-in sample libraries.")
+def fusion_list_cam_tool_library(
+    library_url: str = "systemlibraryroot://Samples/Milling Tools (Metric).json",
+    max_items: int = 500,
+) -> str:
+    return pretty(
+        client.request(
+            "POST",
+            "/manufacture/tools/library",
+            {"library_url": library_url, "max_items": max_items},
+        )
+    )
+
+
+@mcp.tool(description="Creates any CAM strategy compatible with a setup, optionally assigning a tool and parameter expressions.")
+def fusion_create_cam_operation(
+    strategy: str,
+    setup_index: int = 0,
+    name: str = "",
+    tool_index: int = -1,
+    tool_library_url: str = "",
+    parameter_expressions: dict[str, str] | None = None,
+    generate_toolpath: bool = False,
+) -> str:
+    return pretty(
+        client.request(
+            "POST",
+            "/manufacture/operations/create",
+            {
+                "strategy": strategy,
+                "setup_index": setup_index,
+                "name": name,
+                "tool_index": tool_index,
+                "tool_library_url": tool_library_url,
+                "parameter_expressions": parameter_expressions or {},
+                "generate_toolpath": generate_toolpath,
+            },
+        )
+    )
+
+
+@mcp.tool(description="Lists CAM post processors by library location, capability, vendor, and text filter.")
+def fusion_list_cam_post_processors(
+    location: str = "fusion",
+    capability: str = "milling",
+    vendor: str = "",
+    search: str = "",
+    max_items: int = 200,
+) -> str:
+    return pretty(
+        client.request(
+            "POST",
+            "/manufacture/posts",
+            {
+                "location": location,
+                "capability": capability,
+                "vendor": vendor,
+                "search": search,
+                "max_items": max_items,
+            },
+        )
+    )
+
+
+@mcp.tool(description="Lists NC Programs in the active CAM document and their selected post processors.")
+def fusion_list_nc_programs() -> str:
+    return pretty(client.request("POST", "/manufacture/nc-programs", {}))
+
+
+@mcp.tool(description="Creates an NC Program from selected setups and optionally assigns an exact post description.")
+def fusion_create_nc_program(
+    display_name: str,
+    filename: str,
+    output_folder: str,
+    setup_indices: list[int] | None = None,
+    post_description: str = "",
+    post_location: str = "fusion",
+    post_capability: str = "milling",
+    post_vendor: str = "",
+    open_in_editor: bool = False,
+) -> str:
+    return pretty(
+        client.request(
+            "POST",
+            "/manufacture/nc-programs/create",
+            {
+                "display_name": display_name,
+                "filename": filename,
+                "output_folder": output_folder,
+                "setup_indices": setup_indices or [],
+                "post_description": post_description,
+                "post_location": post_location,
+                "post_capability": post_capability,
+                "post_vendor": post_vendor,
+                "open_in_editor": open_in_editor,
+            },
+        )
+    )
+
+
+@mcp.tool(description="Post-processes an NC Program to its configured output folder using its assigned processor.")
+def fusion_postprocess_nc_program(
+    nc_program_index: int = 0,
+    fail_on_duplicate_tools: bool = True,
+) -> str:
+    return pretty(
+        client.request(
+            "POST",
+            "/manufacture/nc-programs/postprocess",
+            {
+                "nc_program_index": nc_program_index,
+                "fail_on_duplicate_tools": fail_on_duplicate_tools,
+            },
+        )
+    )
+
+
+@mcp.tool(description="Lists CAM machines from a Fusion machine-library location.")
+def fusion_list_cam_machines(
+    location: str = "fusion",
+    vendor: str = "",
+    model: str = "",
+    search: str = "",
+    max_items: int = 200,
+) -> str:
+    return pretty(
+        client.request(
+            "POST",
+            "/manufacture/machines",
+            {
+                "location": location,
+                "vendor": vendor,
+                "model": model,
+                "search": search,
+                "max_items": max_items,
+            },
+        )
+    )
+
+
+@mcp.tool(description="Assigns a CAM library machine by ID to a setup or NC Program.")
+def fusion_assign_cam_machine(
+    machine_id: str,
+    target: str = "setup",
+    target_index: int = 0,
+    location: str = "fusion",
+    vendor: str = "",
+    model: str = "",
+) -> str:
+    return pretty(
+        client.request(
+            "POST",
+            "/manufacture/machines/assign",
+            {
+                "machine_id": machine_id,
+                "target": target,
+                "target_index": target_index,
+                "location": location,
+                "vendor": vendor,
+                "model": model,
+            },
+        )
+    )
+
+
 @mcp.tool(description="Returns information about the active Fusion drawing document and active sheet.")
 def fusion_drawing_status() -> str:
     return pretty(client.request("POST", "/drawing/status", {}))
@@ -2274,6 +2477,39 @@ def fusion_start_local_render(output_path: str, overwrite: bool = False) -> str:
 @mcp.tool(description="Lists local render jobs started through Fusion MCP, including progress and state.")
 def fusion_list_render_jobs() -> str:
     return pretty(client.request("POST", "/render/jobs", {}))
+
+
+@mcp.tool(description="Captures a PNG frame sequence while interpolating a Fusion parameter and optionally orbiting the camera.")
+def fusion_capture_parameter_animation(
+    output_folder: str,
+    parameter_name: str,
+    start_expression: str,
+    end_expression: str,
+    frame_count: int = 10,
+    filename_prefix: str = "Frame",
+    width_px: int = 0,
+    height_px: int = 0,
+    orbit_degrees: float = 0.0,
+    overwrite: bool = False,
+) -> str:
+    return pretty(
+        client.request(
+            "POST",
+            "/render/parameter-animation",
+            {
+                "output_folder": output_folder,
+                "parameter_name": parameter_name,
+                "start_expression": start_expression,
+                "end_expression": end_expression,
+                "frame_count": frame_count,
+                "filename_prefix": filename_prefix,
+                "width_px": width_px,
+                "height_px": height_px,
+                "orbit_degrees": orbit_degrees,
+                "overwrite": overwrite,
+            },
+        )
+    )
 
 
 @mcp.tool(description="Creates and opens a new Fusion design document.")

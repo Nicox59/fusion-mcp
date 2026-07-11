@@ -9,7 +9,7 @@ Este proyecto contiene un plugin local para Codex y un add-in para Fusion 360. L
 - `.mcp.json`: indica a Codex como iniciar el servidor MCP local
 - `.vscode/mcp.json`: configuracion opcional para que VS Code muestre el servidor MCP en su interfaz
 
-El servidor MCP se comunica con el add-in de Fusion por HTTP. El add-in se encarga de ejecutar el trabajo en el hilo principal de Fusion usando un evento personalizado.
+El servidor MCP se comunica con el add-in de Fusion por HTTP autenticado. El instalador genera un token local privado y ambos procesos lo leen desde `%LOCALAPPDATA%\FusionMCP\credentials.json`; el add-in rechaza requests que no presenten el token. El add-in ejecuta el trabajo autorizado en el hilo principal de Fusion usando un evento personalizado.
 
 ## Herramientas que expone el MCP
 
@@ -132,6 +132,15 @@ El servidor MCP se comunica con el add-in de Fusion por HTTP. El add-in se encar
 - `fusion_rename_cam_operation`
 - `fusion_set_cam_operation_suppression`
 - `fusion_delete_cam_operation`
+- `fusion_list_document_cam_tools`
+- `fusion_list_cam_tool_library`
+- `fusion_create_cam_operation`
+- `fusion_list_cam_post_processors`
+- `fusion_list_nc_programs`
+- `fusion_create_nc_program`
+- `fusion_postprocess_nc_program`
+- `fusion_list_cam_machines`
+- `fusion_assign_cam_machine`
 - `fusion_drawing_status`
 - `fusion_export_drawing_pdf`
 - `fusion_list_workspaces`
@@ -141,6 +150,7 @@ El servidor MCP se comunica con el add-in de Fusion por HTTP. El add-in se encar
 - `fusion_capture_viewport`
 - `fusion_start_local_render`
 - `fusion_list_render_jobs`
+- `fusion_capture_parameter_animation`
 - `fusion_create_document`
 - `fusion_list_cloud_projects`
 - `fusion_save_document_as`
@@ -188,11 +198,13 @@ Mesh permite importar STL/OBJ/3MF, inspeccionar y administrar bodies, ademas de 
 
 El mapeo inicial de Sheet Metal cubre reglas, activacion de reglas, hem abierto y rip sobre un cuerpo de chapa existente. Autodesk no expone actualmente creacion de base flange/flange en la API publica.
 
-Manufacture permite activar el workspace, inspeccionar setups/operaciones/parametros, crear setups de fresado, editar expresiones CAM, renombrar/suprimir/borrar elementos, descubrir estrategias compatibles con la licencia y arrancar la generacion asincrona de toolpaths. La creacion de operaciones CAM concretas y el postprocesado NC siguen pendientes porque requieren herramientas, maquina y post especificos.
+Manufacture permite activar el workspace, inspeccionar setups/operaciones/parametros, crear setups de fresado, editar expresiones CAM, renombrar/suprimir/borrar elementos, descubrir estrategias compatibles y generar toolpaths. Tambien permite consultar herramientas del documento o de una biblioteca por URL, crear cualquier `strategy` compatible con tool y expresiones, consultar/asignar maquinas, buscar posts, crear `NCProgram` y postprocesar.
+
+Flujo CAM recomendado: crea o inspecciona un setup, consulta `fusion_list_cam_strategies`, elige una herramienta con `fusion_list_document_cam_tools` o `fusion_list_cam_tool_library`, crea la operacion con `fusion_create_cam_operation` y genera su toolpath. Para codigo NC, descubre una maquina/post, crea el programa con `fusion_create_nc_program` y ejecuta `fusion_postprocess_nc_program`. El directorio de salida debe existir y la validacion final de maquina, herramientas, origen y colisiones sigue siendo responsabilidad del operador.
 
 Drawing permite inspeccionar el documento/hoja activa y exportar todas las hojas o un rango a PDF. La API publica de Drawing no expone todavia una coleccion completa para crear y editar programaticamente todas las hojas, vistas y anotaciones.
 
-Render/Animation incluye lectura y control de camara, capturas del viewport, render local asincrono y seguimiento de jobs. Se pueden producir secuencias cambiando camara o parametros entre renders; el ensamblado final de video queda fuera de Fusion.
+Render/Animation incluye lectura y control de camara, capturas del viewport, render local asincrono y seguimiento de jobs. `fusion_capture_parameter_animation` interpola expresiones de un parametro, puede orbitar la camara, escribe una secuencia PNG y restaura el parametro/camara originales; el ensamblado final de video queda fuera de Fusion.
 
 `fusion_list_workspaces` y `fusion_activate_workspace` permiten descubrir y activar workspaces por ID. En Simulation esto solo cubre navegacion: Autodesk no publica actualmente un modelo de API para crear y resolver estudios equivalente a `adsk.cam`.
 
@@ -215,6 +227,8 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install-fusion-mcp.ps1
 
 Ese instalador hace lo siguiente:
 
+- genera o conserva una credencial aleatoria privada para autenticar MCP con Fusion
+- protege la carpeta de credenciales con permisos para el usuario actual
 - copia el plugin en `~/plugins/fusion-mcp`
 - actualiza `~/.agents/plugins/marketplace.json`
 - instala las dependencias de `requirements.txt`
@@ -254,7 +268,8 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install-fusion-mcp.ps1 -SkipF
 9. Verifica que el bridge local de Fusion este corriendo:
 
    ```powershell
-   Invoke-RestMethod http://127.0.0.1:19851/health
+   $credential = Get-Content "$env:LOCALAPPDATA\FusionMCP\credentials.json" -Raw | ConvertFrom-Json
+   Invoke-RestMethod http://127.0.0.1:19851/health -Headers @{ Authorization = "Bearer $($credential.token)" }
    ```
 
    Deberias recibir una respuesta JSON con `"ok": true`.
@@ -287,6 +302,8 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install-fusion-mcp.ps1 -SkipF
 
 ## Instalacion manual
 
+La instalacion manual tambien requiere que MCP y Fusion compartan un token de al menos 32 caracteres mediante `FUSION_MCP_TOKEN` o un archivo JSON indicado por `FUSION_MCP_CREDENTIALS_FILE`. Para evitar errores de permisos y configuracion se recomienda ejecutar el instalador al menos una vez.
+
 Si no quieres usar el instalador, puedes hacer el proceso a mano:
 
 1. Instala las dependencias de Python:
@@ -314,9 +331,12 @@ Si no quieres usar el instalador, puedes hacer el proceso a mano:
 - Si VS Code muestra `No MCP Servers found`, ejecuta **Developer: Reload Window** y luego vuelve a usar **MCP: List Servers**.
 - No busques `fusion-local` en el Marketplace de extensiones de VS Code. Es un servidor MCP local, no una extension del marketplace.
 - Si Codex ve el servidor pero las acciones contra Fusion fallan, verifica que `http://127.0.0.1:19851/health` responda con `"ok": true`.
+- Si recibes `Unauthorized Fusion MCP request`, vuelve a ejecutar el instalador y reinicia Codex y el add-in para que ambos usen la misma credencial.
+- No copies ni publiques `%LOCALAPPDATA%\FusionMCP\credentials.json`; el instalador nunca muestra el token.
 
 ## Notas
 
 - `fusion_run_script` ejecuta Python dentro de Fusion con acceso completo a la API. Usalo solo con codigo confiable.
+- Todos los endpoints, incluido `/health`, requieren el Bearer token generado durante la instalacion.
 - La herramienta de script devuelve el valor asignado a la variable `result`.
 - Si el bridge no esta corriendo, empieza probando con `fusion_ping` o `fusion_status` despues de iniciar el add-in.

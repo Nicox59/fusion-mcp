@@ -7,7 +7,7 @@
   "description": {
     "": "Local HTTP bridge for Codex Fusion MCP."
   },
-  "version": "0.1.0",
+  "version": "0.7.0",
   "runOnStartup": false,
   "supportedOS": "windows|mac",
   "editEnabled": true

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import hmac
 import math
 import os
 import threading
@@ -9,6 +10,7 @@ import uuid
 from difflib import SequenceMatcher
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any, Callable
 
 import adsk.core
@@ -22,7 +24,7 @@ UI = APP.userInterface if APP else None
 HOST = "127.0.0.1"
 PORT = 19851
 EVENT_ID = "FusionCodexBridge.Dispatch"
-BRIDGE_VERSION = "0.5.0"
+BRIDGE_VERSION = "0.7.0"
 
 HTTP_SERVER: ThreadingHTTPServer | None = None
 HTTP_THREAD: threading.Thread | None = None
@@ -30,6 +32,35 @@ EVENT_HANDLER: adsk.core.CustomEventHandler | None = None
 CUSTOM_EVENT: adsk.core.CustomEvent | None = None
 HANDLERS: list[Any] = []
 RENDER_FUTURES: dict[str, adsk.fusion.RenderFuture] = {}
+
+
+def default_credentials_file() -> Path:
+    configured = os.environ.get("FUSION_MCP_CREDENTIALS_FILE", "").strip()
+    if configured:
+        return Path(configured).expanduser().resolve()
+    local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+    if local_app_data:
+        return Path(local_app_data) / "FusionMCP" / "credentials.json"
+    return Path.home() / ".fusion-mcp" / "credentials.json"
+
+
+def load_auth_token() -> str:
+    environment_token = os.environ.get("FUSION_MCP_TOKEN", "").strip()
+    if environment_token:
+        return environment_token
+    credentials_path = default_credentials_file()
+    try:
+        with credentials_path.open("r", encoding="utf-8-sig") as credentials_file:
+            credentials = json.load(credentials_file)
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(
+            "Fusion MCP credentials are unavailable. Run scripts/install-fusion-mcp.ps1 and restart Fusion. "
+            f"Expected credentials file: {credentials_path}"
+        ) from exc
+    token = credentials.get("token", "") if isinstance(credentials, dict) else ""
+    if not isinstance(token, str) or len(token.strip()) < 32:
+        raise RuntimeError(f"Fusion MCP credentials are invalid: {credentials_path}.")
+    return token.strip()
 
 
 def log(message: str) -> None:
@@ -3948,6 +3979,417 @@ def delete_cam_operation(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def cam_parameter_value(parameters: Any, name: str, default: Any = None) -> Any:
+    parameter = parameters.itemByName(name)
+    if not parameter:
+        return default
+    return safe_attr(safe_attr(parameter, "value"), "value", default)
+
+
+def serialize_cam_tool(tool: adsk.cam.Tool, index: int) -> dict[str, Any]:
+    parameters = tool.parameters
+    return {
+        "index": index,
+        "type": cam_parameter_value(parameters, "tool_type", ""),
+        "description": cam_parameter_value(parameters, "tool_description", ""),
+        "vendor": cam_parameter_value(parameters, "tool_vendor", ""),
+        "productId": cam_parameter_value(parameters, "tool_productId", ""),
+        "number": cam_parameter_value(parameters, "tool_number"),
+        "diameterCm": cam_parameter_value(parameters, "tool_diameter"),
+        "fluteLengthCm": cam_parameter_value(parameters, "tool_fluteLength"),
+        "overallLengthCm": cam_parameter_value(parameters, "tool_overallLength"),
+        "parameterCount": parameters.count,
+    }
+
+
+def validate_max_items(payload: dict[str, Any], default: int = 500) -> int:
+    max_items = payload_int(payload, "max_items", default)
+    if max_items < 1 or max_items > 5000:
+        raise RuntimeError("max_items must be between 1 and 5000.")
+    return max_items
+
+
+def list_document_cam_tools(payload: dict[str, Any]) -> dict[str, Any]:
+    cam = cam_for_active_document()
+    library = cam.documentToolLibrary
+    max_items = validate_max_items(payload)
+    tools = [serialize_cam_tool(library.item(index), index) for index in range(min(library.count, max_items))]
+    return {
+        "ok": True,
+        "source": "document",
+        "toolCount": library.count,
+        "truncated": library.count > max_items,
+        "tools": tools,
+    }
+
+
+def cam_tool_library_at_url(library_url: str) -> adsk.cam.ToolLibrary:
+    normalized = library_url.strip()
+    if not normalized:
+        raise RuntimeError("library_url is required.")
+    manager = adsk.cam.CAMManager.get()
+    library = manager.libraryManager.toolLibraries.toolLibraryAtURL(adsk.core.URL.create(normalized))
+    if not library:
+        raise RuntimeError(f"CAM tool library could not be loaded: {normalized}")
+    return library
+
+
+def list_cam_tool_library(payload: dict[str, Any]) -> dict[str, Any]:
+    library_url = str(payload.get("library_url", "")).strip()
+    library = cam_tool_library_at_url(library_url)
+    max_items = validate_max_items(payload)
+    tools = [serialize_cam_tool(library.item(index), index) for index in range(min(library.count, max_items))]
+    return {
+        "ok": True,
+        "source": "library",
+        "libraryUrl": library_url,
+        "toolCount": library.count,
+        "truncated": library.count > max_items,
+        "tools": tools,
+    }
+
+
+def cam_tool_for_input(cam: adsk.cam.CAM, tool_index: int, library_url: str) -> adsk.cam.Tool:
+    library = cam_tool_library_at_url(library_url) if library_url else cam.documentToolLibrary
+    if tool_index < 0 or tool_index >= library.count:
+        raise RuntimeError(f"tool_index out of range. Available tools: {library.count}.")
+    return library.item(tool_index)
+
+
+def create_cam_operation(payload: dict[str, Any]) -> dict[str, Any]:
+    cam = cam_for_active_document()
+    setup_index = payload_int(payload, "setup_index", 0)
+    setup = cam_setup_by_index(cam, setup_index)
+    strategy = str(payload.get("strategy", "")).strip()
+    if not strategy:
+        raise RuntimeError("strategy is required. Use fusion_list_cam_strategies to discover compatible values.")
+    compatible = list(setup.operations.compatibleStrategies)
+    if strategy not in compatible:
+        raise RuntimeError(
+            f"Strategy '{strategy}' is not compatible with this setup or license. Available: {', '.join(compatible)}"
+        )
+    operation_input = setup.operations.createInput(strategy)
+    if not operation_input:
+        raise RuntimeError(f"Fusion could not create an OperationInput for strategy: {strategy}.")
+    tool_index = payload_int(payload, "tool_index", -1)
+    library_url = str(payload.get("tool_library_url", "")).strip()
+    selected_tool = None
+    if tool_index >= 0:
+        selected_tool = cam_tool_for_input(cam, tool_index, library_url)
+        operation_input.tool = selected_tool
+    name = str(payload.get("name", "")).strip()
+    if name:
+        operation_input.displayName = name
+    expressions = payload.get("parameter_expressions", {})
+    if not isinstance(expressions, dict) or any(not isinstance(key, str) or not isinstance(value, str) for key, value in expressions.items()):
+        raise RuntimeError("parameter_expressions must be an object whose keys and values are strings.")
+    applied = {}
+    for parameter_name, expression in expressions.items():
+        parameter = operation_input.parameters.itemByName(parameter_name)
+        if not parameter:
+            raise RuntimeError(f"CAM operation parameter not found for strategy '{strategy}': {parameter_name}.")
+        parameter.expression = expression
+        applied[parameter_name] = expression
+    operation = setup.operations.add(operation_input)
+    if not operation:
+        raise RuntimeError("Fusion could not create the CAM operation.")
+    operation_index = setup.allOperations.count - 1
+    future = None
+    if payload_bool(payload, "generate_toolpath", False):
+        future = cam.generateToolpath(operation)
+    return {
+        "ok": True,
+        "created": "cam_operation",
+        "setupIndex": setup_index,
+        "tool": serialize_cam_tool(selected_tool, tool_index) if selected_tool else None,
+        "appliedParameterExpressions": applied,
+        "operation": serialize_cam_operation(operation, operation_index),
+        "toolpathGeneration": {
+            "started": future is not None,
+            "numberOfOperations": future.numberOfOperations if future else 0,
+            "isGenerationCompleted": bool(future.isGenerationCompleted) if future else False,
+        },
+    }
+
+
+POST_LIBRARY_LOCATIONS = {
+    "local": adsk.cam.LibraryLocations.LocalLibraryLocation,
+    "cloud": adsk.cam.LibraryLocations.CloudLibraryLocation,
+    "online_samples": adsk.cam.LibraryLocations.OnlineSamplesLibraryLocation,
+    "external": adsk.cam.LibraryLocations.ExternalLibraryLocation,
+    "fusion": adsk.cam.LibraryLocations.Fusion360LibraryLocation,
+    "hub": adsk.cam.LibraryLocations.HubLibraryLocation,
+}
+
+POST_CAPABILITIES = {
+    "undefined": adsk.cam.PostCapabilities.Undefined,
+    "milling": adsk.cam.PostCapabilities.Milling,
+    "turning": adsk.cam.PostCapabilities.Turning,
+    "setup_sheet": adsk.cam.PostCapabilities.SetupSheet,
+    "intermediate": adsk.cam.PostCapabilities.Intermediate,
+    "jet": adsk.cam.PostCapabilities.Jet,
+    "additive": adsk.cam.PostCapabilities.Additive,
+    "inspection": adsk.cam.PostCapabilities.Inspection,
+    "machine_simulation": adsk.cam.PostCapabilities.MachineSimulation,
+}
+
+
+def query_post_processors(location_name: str, capability_name: str, vendor: str, search: str = "") -> list[Any]:
+    location = POST_LIBRARY_LOCATIONS.get(location_name.strip().lower())
+    if location is None:
+        raise RuntimeError(f"Unsupported post location. Use one of: {', '.join(POST_LIBRARY_LOCATIONS)}.")
+    capability = POST_CAPABILITIES.get(capability_name.strip().lower())
+    if capability is None:
+        raise RuntimeError(f"Unsupported post capability. Use one of: {', '.join(POST_CAPABILITIES)}.")
+    post_library = adsk.cam.CAMManager.get().libraryManager.postLibrary
+    query = post_library.createQuery(location)
+    query.capability = capability
+    query.vendor = vendor.strip()
+    configurations = list(query.execute())
+    normalized_search = search.strip().casefold()
+    if normalized_search:
+        configurations = [
+            config for config in configurations
+            if normalized_search in config.description.casefold() or normalized_search in config.vendor.casefold()
+        ]
+    return configurations
+
+
+def serialize_post_configuration(configuration: Any, index: int) -> dict[str, Any]:
+    return {
+        "index": index,
+        "description": configuration.description,
+        "vendor": configuration.vendor,
+        "version": configuration.version,
+        "extension": configuration.extension,
+        "capability": str(configuration.capability),
+    }
+
+
+def list_cam_post_processors(payload: dict[str, Any]) -> dict[str, Any]:
+    location = str(payload.get("location", "fusion"))
+    capability = str(payload.get("capability", "milling"))
+    vendor = str(payload.get("vendor", ""))
+    search = str(payload.get("search", ""))
+    configurations = query_post_processors(location, capability, vendor, search)
+    max_items = validate_max_items(payload, 200)
+    return {
+        "ok": True,
+        "location": location,
+        "capability": capability,
+        "postCount": len(configurations),
+        "truncated": len(configurations) > max_items,
+        "posts": [serialize_post_configuration(config, index) for index, config in enumerate(configurations[:max_items])],
+    }
+
+
+def serialize_nc_program(program: adsk.cam.NCProgram, index: int) -> dict[str, Any]:
+    post = safe_attr(program, "postConfiguration")
+    operations = program.operations
+    return {
+        "index": index,
+        "id": program.operationId,
+        "name": program.name,
+        "operationCount": len(operations),
+        "filteredOperationCount": len(program.filteredOperations),
+        "hasError": bool(program.hasError),
+        "error": program.error,
+        "hasWarning": bool(program.hasWarning),
+        "warning": program.warning,
+        "post": serialize_post_configuration(post, -1) if post else None,
+        "filename": cam_parameter_value(program.parameters, "nc_program_filename", ""),
+        "outputFolder": cam_parameter_value(program.parameters, "nc_program_output_folder", ""),
+    }
+
+
+def list_nc_programs(_: dict[str, Any]) -> dict[str, Any]:
+    cam = cam_for_active_document()
+    programs = [serialize_nc_program(cam.ncPrograms.item(index), index) for index in range(cam.ncPrograms.count)]
+    return {"ok": True, "ncProgramCount": len(programs), "ncPrograms": programs}
+
+
+def set_cam_plain_value(parameters: Any, name: str, value: Any) -> None:
+    parameter = parameters.itemByName(name)
+    if not parameter:
+        raise RuntimeError(f"Required CAM parameter is unavailable: {name}.")
+    parameter_value = parameter.value
+    parameter_value.value = value
+
+
+def select_post_processor(payload: dict[str, Any]) -> Any:
+    description = str(payload.get("post_description", "")).strip()
+    if not description:
+        return None
+    configurations = query_post_processors(
+        str(payload.get("post_location", "fusion")),
+        str(payload.get("post_capability", "milling")),
+        str(payload.get("post_vendor", "")),
+    )
+    matches = [config for config in configurations if config.description.casefold() == description.casefold()]
+    if not matches:
+        raise RuntimeError(f"Post processor not found by exact description: {description}.")
+    if len(matches) > 1:
+        vendors = ", ".join(sorted({config.vendor for config in matches}))
+        raise RuntimeError(f"Multiple posts are named '{description}'. Narrow post_vendor. Matches: {vendors}.")
+    return matches[0]
+
+
+def create_nc_program(payload: dict[str, Any]) -> dict[str, Any]:
+    cam = cam_for_active_document()
+    display_name = str(payload.get("display_name", "")).strip()
+    filename = str(payload.get("filename", "")).strip()
+    if not display_name or not filename:
+        raise RuntimeError("display_name and filename are required.")
+    if os.path.basename(filename) != filename:
+        raise RuntimeError("filename must not contain a directory path.")
+    output_folder = os.path.abspath(os.path.expanduser(str(payload.get("output_folder", "")).strip()))
+    if not output_folder or not os.path.isdir(output_folder):
+        raise RuntimeError(f"Output folder does not exist: {output_folder}")
+    raw_indices = payload.get("setup_indices", [])
+    if not isinstance(raw_indices, list) or any(isinstance(value, bool) or not isinstance(value, int) for value in raw_indices):
+        raise RuntimeError("setup_indices must be a list of integers.")
+    indices = raw_indices or list(range(cam.setups.count))
+    if not indices:
+        raise RuntimeError("At least one CAM setup is required to create an NC Program.")
+    if len(set(indices)) != len(indices):
+        raise RuntimeError("setup_indices must not contain duplicates.")
+    setups = [cam_setup_by_index(cam, index) for index in indices]
+    post = select_post_processor(payload)
+    nc_input = cam.ncPrograms.createInput()
+    nc_input.displayName = display_name
+    nc_input.operations = setups
+    set_cam_plain_value(nc_input.parameters, "nc_program_filename", filename)
+    set_cam_plain_value(nc_input.parameters, "nc_program_output_folder", output_folder.replace("\\", "/"))
+    set_cam_plain_value(nc_input.parameters, "nc_program_openInEditor", payload_bool(payload, "open_in_editor", False))
+    if post:
+        set_cam_plain_value(nc_input.parameters, "nc_program_nc_extension", post.extension)
+    program = cam.ncPrograms.add(nc_input)
+    if not program:
+        raise RuntimeError("Fusion could not create the NC Program.")
+    if post:
+        program.postConfiguration = post
+    return {
+        "ok": True,
+        "created": "nc_program",
+        "setupIndices": indices,
+        "ncProgram": serialize_nc_program(program, cam.ncPrograms.count - 1),
+    }
+
+
+def nc_program_by_index(cam: adsk.cam.CAM, index: int) -> adsk.cam.NCProgram:
+    if index < 0 or index >= cam.ncPrograms.count:
+        raise RuntimeError(f"nc_program_index out of range. Available NC Programs: {cam.ncPrograms.count}.")
+    return cam.ncPrograms.item(index)
+
+
+def postprocess_nc_program(payload: dict[str, Any]) -> dict[str, Any]:
+    cam = cam_for_active_document()
+    index = payload_int(payload, "nc_program_index", 0)
+    program = nc_program_by_index(cam, index)
+    if not program.postConfiguration:
+        raise RuntimeError("The NC Program has no post processor assigned.")
+    if len(program.filteredOperations) < 1:
+        raise RuntimeError("The NC Program has no valid generated toolpaths to post-process.")
+    output_folder = str(cam_parameter_value(program.parameters, "nc_program_output_folder", ""))
+    if not output_folder or not os.path.isdir(output_folder):
+        raise RuntimeError(f"NC Program output folder does not exist: {output_folder}")
+    options = adsk.cam.NCProgramPostProcessOptions.create()
+    options.isFailOnToolNumberDuplication = payload_bool(payload, "fail_on_duplicate_tools", True)
+    success = bool(program.postProcess(options))
+    return {
+        "ok": success,
+        "postProcessed": success,
+        "ncProgram": serialize_nc_program(program, index),
+        "fusionHasActiveJobs": bool(APP.hasActiveJobs),
+    }
+
+
+def query_cam_machines(location_name: str, vendor: str, model: str, search: str = "") -> list[Any]:
+    location = POST_LIBRARY_LOCATIONS.get(location_name.strip().lower())
+    if location is None:
+        raise RuntimeError(f"Unsupported machine location. Use one of: {', '.join(POST_LIBRARY_LOCATIONS)}.")
+    machine_library = adsk.cam.CAMManager.get().libraryManager.machineLibrary
+    query = machine_library.createQuery(location, vendor.strip(), model.strip())
+    machines = list(query.execute())
+    normalized_search = search.strip().casefold()
+    if normalized_search:
+        machines = [
+            machine for machine in machines
+            if normalized_search in machine.vendor.casefold()
+            or normalized_search in machine.model.casefold()
+            or normalized_search in machine.description.casefold()
+        ]
+    return machines
+
+
+def serialize_cam_machine(machine: adsk.cam.Machine, index: int) -> dict[str, Any]:
+    post_url = safe_attr(machine, "postURL")
+    return {
+        "index": index,
+        "id": machine.id,
+        "vendor": machine.vendor,
+        "model": machine.model,
+        "description": machine.description,
+        "capabilities": str(machine.capabilities),
+        "hasPost": bool(machine.hasPost),
+        "postUrl": str(post_url) if post_url else None,
+    }
+
+
+def list_cam_machines(payload: dict[str, Any]) -> dict[str, Any]:
+    location = str(payload.get("location", "fusion"))
+    vendor = str(payload.get("vendor", ""))
+    model = str(payload.get("model", ""))
+    search = str(payload.get("search", ""))
+    machines = query_cam_machines(location, vendor, model, search)
+    max_items = validate_max_items(payload, 200)
+    return {
+        "ok": True,
+        "location": location,
+        "machineCount": len(machines),
+        "truncated": len(machines) > max_items,
+        "machines": [serialize_cam_machine(machine, index) for index, machine in enumerate(machines[:max_items])],
+    }
+
+
+def assign_cam_machine(payload: dict[str, Any]) -> dict[str, Any]:
+    cam = cam_for_active_document()
+    machine_id = str(payload.get("machine_id", "")).strip()
+    if not machine_id:
+        raise RuntimeError("machine_id is required. Use fusion_list_cam_machines to discover it.")
+    machines = query_cam_machines(
+        str(payload.get("location", "fusion")),
+        str(payload.get("vendor", "")),
+        str(payload.get("model", "")),
+    )
+    matches = [machine for machine in machines if machine.id == machine_id]
+    if not matches:
+        raise RuntimeError(f"Machine not found in the selected library query: {machine_id}.")
+    if len(matches) > 1:
+        raise RuntimeError(f"Machine ID is ambiguous in the selected library query: {machine_id}.")
+    machine = matches[0]
+    target = str(payload.get("target", "setup")).strip().lower()
+    target_index = payload_int(payload, "target_index", 0)
+    if target == "setup":
+        item = cam_setup_by_index(cam, target_index)
+        item.machine = machine
+        target_name = item.name
+    elif target in {"nc_program", "nc-program"}:
+        item = nc_program_by_index(cam, target_index)
+        item.machine = machine
+        target_name = item.name
+    else:
+        raise RuntimeError("target must be 'setup' or 'nc_program'.")
+    return {
+        "ok": True,
+        "assigned": True,
+        "target": target,
+        "targetIndex": target_index,
+        "targetName": target_name,
+        "machine": serialize_cam_machine(machine, -1),
+    }
+
+
 def active_drawing_document() -> adsk.drawing.DrawingDocument:
     if not APP or not APP.activeDocument:
         raise RuntimeError("No active Fusion document is available.")
@@ -4167,6 +4609,87 @@ def list_render_jobs(_: dict[str, Any]) -> dict[str, Any]:
     for job_id in invalid_ids:
         RENDER_FUTURES.pop(job_id, None)
     return {"ok": True, "jobCount": len(jobs), "jobs": jobs}
+
+
+def capture_parameter_animation(payload: dict[str, Any]) -> dict[str, Any]:
+    design = require_design()
+    if not APP.activeViewport:
+        raise RuntimeError("No active Fusion viewport is available.")
+    output_folder = os.path.abspath(os.path.expanduser(str(payload.get("output_folder", "")).strip()))
+    if not output_folder or not os.path.isdir(output_folder):
+        raise RuntimeError(f"Output folder does not exist: {output_folder}")
+    parameter_name = str(payload.get("parameter_name", "")).strip()
+    parameter = design.allParameters.itemByName(parameter_name)
+    if not parameter:
+        raise RuntimeError(f"Fusion parameter not found: {parameter_name}.")
+    start_expression = str(payload.get("start_expression", "")).strip()
+    end_expression = str(payload.get("end_expression", "")).strip()
+    if not start_expression or not end_expression:
+        raise RuntimeError("start_expression and end_expression are required.")
+    start_value = design.unitsManager.evaluateExpression(start_expression, parameter.unit)
+    end_value = design.unitsManager.evaluateExpression(end_expression, parameter.unit)
+    if not math.isfinite(start_value) or not math.isfinite(end_value):
+        raise RuntimeError("Animation expressions must evaluate to finite values with units compatible with the parameter.")
+    frame_count = payload_int(payload, "frame_count", 10)
+    if frame_count < 2 or frame_count > 300:
+        raise RuntimeError("frame_count must be between 2 and 300.")
+    width = payload_int(payload, "width_px", 0)
+    height = payload_int(payload, "height_px", 0)
+    if width < 0 or height < 0 or width > 16384 or height > 16384:
+        raise RuntimeError("width_px and height_px must be between 0 and 16384.")
+    prefix = str(payload.get("filename_prefix", "Frame")).strip() or "Frame"
+    if any(character in prefix for character in '<>:"/\\|?*'):
+        raise RuntimeError("filename_prefix contains characters that are invalid in Windows filenames.")
+    paths = [os.path.join(output_folder, f"{prefix}{index:05d}.png") for index in range(frame_count)]
+    if not payload_bool(payload, "overwrite", False):
+        existing = [path for path in paths if os.path.exists(path)]
+        if existing:
+            raise RuntimeError(f"Refusing to overwrite existing animation frame: {existing[0]}")
+    viewport = APP.activeViewport
+    original_expression = parameter.expression
+    original_camera = viewport.camera
+    orbit_degrees = payload_float(payload, "orbit_degrees", 0.0)
+    base_eye = original_camera.eye.copy()
+    target = original_camera.target.copy()
+    up = original_camera.upVector.copy()
+    frames = []
+    try:
+        for index, path in enumerate(paths):
+            fraction = index / (frame_count - 1)
+            parameter.value = start_value + ((end_value - start_value) * fraction)
+            if orbit_degrees:
+                camera = viewport.camera
+                eye = base_eye.copy()
+                rotation = adsk.core.Matrix3D.create()
+                rotation.setToRotation(math.radians(orbit_degrees * fraction), up, target)
+                eye.transformBy(rotation)
+                camera.eye = eye
+                camera.target = target
+                camera.upVector = up
+                camera.isSmoothTransition = False
+                viewport.camera = camera
+            viewport.refresh()
+            adsk.doEvents()
+            captured = bool(viewport.saveAsImageFile(path, width, height))
+            if not captured:
+                raise RuntimeError(f"Fusion failed to capture animation frame {index}: {path}")
+            frames.append(path)
+    finally:
+        parameter.expression = original_expression
+        viewport.camera = original_camera
+        viewport.refresh()
+    return {
+        "ok": True,
+        "captured": True,
+        "parameterName": parameter_name,
+        "frameCount": len(frames),
+        "outputFolder": output_folder,
+        "filenamePrefix": prefix,
+        "orbitDegrees": orbit_degrees,
+        "restoredOriginalState": True,
+        "firstFrame": frames[0],
+        "lastFrame": frames[-1],
+    }
 
 
 def create_document(_: dict[str, Any]) -> dict[str, Any]:
@@ -4673,6 +5196,9 @@ def execute_script(payload: dict[str, Any]) -> dict[str, Any]:
 class BridgeRequestHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         try:
+            if not self.authorize_request():
+                return
+
             if self.path == "/health":
                 self.write_json(
                     200,
@@ -4741,6 +5267,9 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         try:
+            if not self.authorize_request():
+                return
+
             payload = self.read_json()
 
             if self.path == "/sketches/curves":
@@ -5171,6 +5700,42 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
                 self.write_json(200, MainThreadDispatcher.invoke(delete_cam_operation, payload))
                 return
 
+            if self.path == "/manufacture/tools/document":
+                self.write_json(200, MainThreadDispatcher.invoke(list_document_cam_tools, payload))
+                return
+
+            if self.path == "/manufacture/tools/library":
+                self.write_json(200, MainThreadDispatcher.invoke(list_cam_tool_library, payload))
+                return
+
+            if self.path == "/manufacture/operations/create":
+                self.write_json(200, MainThreadDispatcher.invoke(create_cam_operation, payload))
+                return
+
+            if self.path == "/manufacture/posts":
+                self.write_json(200, MainThreadDispatcher.invoke(list_cam_post_processors, payload))
+                return
+
+            if self.path == "/manufacture/nc-programs":
+                self.write_json(200, MainThreadDispatcher.invoke(list_nc_programs, payload))
+                return
+
+            if self.path == "/manufacture/nc-programs/create":
+                self.write_json(200, MainThreadDispatcher.invoke(create_nc_program, payload))
+                return
+
+            if self.path == "/manufacture/nc-programs/postprocess":
+                self.write_json(200, MainThreadDispatcher.invoke(postprocess_nc_program, payload))
+                return
+
+            if self.path == "/manufacture/machines":
+                self.write_json(200, MainThreadDispatcher.invoke(list_cam_machines, payload))
+                return
+
+            if self.path == "/manufacture/machines/assign":
+                self.write_json(200, MainThreadDispatcher.invoke(assign_cam_machine, payload))
+                return
+
             if self.path == "/drawing/status":
                 self.write_json(200, MainThreadDispatcher.invoke(drawing_status, payload))
                 return
@@ -5205,6 +5770,10 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
 
             if self.path == "/render/jobs":
                 self.write_json(200, MainThreadDispatcher.invoke(list_render_jobs, payload))
+                return
+
+            if self.path == "/render/parameter-animation":
+                self.write_json(200, MainThreadDispatcher.invoke(capture_parameter_animation, payload))
                 return
 
             if self.path == "/documents/create":
@@ -5287,6 +5856,25 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
         except Exception as exc:
             self.handle_exception(exc)
 
+    def authorize_request(self) -> bool:
+        authorization = self.headers.get("Authorization", "")
+        scheme, separator, supplied_token = authorization.partition(" ")
+        try:
+            expected_token = load_auth_token()
+        except RuntimeError as exc:
+            self.write_json(503, {"ok": False, "error": str(exc)})
+            return False
+        if separator and scheme.casefold() == "bearer" and hmac.compare_digest(
+            supplied_token.strip(), expected_token
+        ):
+            return True
+        self.write_json(
+            401,
+            {"ok": False, "error": "Unauthorized Fusion MCP request."},
+            {"WWW-Authenticate": "Bearer"},
+        )
+        return False
+
     def read_json(self) -> dict[str, Any]:
         raw_length = self.headers.get("Content-Length", "0")
         length = int(raw_length)
@@ -5307,11 +5895,18 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
 
         return data
 
-    def write_json(self, status_code: int, payload: dict[str, Any]) -> None:
+    def write_json(
+        self,
+        status_code: int,
+        payload: dict[str, Any],
+        extra_headers: dict[str, str] | None = None,
+    ) -> None:
         content = json.dumps(payload, ensure_ascii=True).encode("utf-8")
         self.send_response(status_code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(content)))
+        for name, value in (extra_headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(content)
 
@@ -5335,6 +5930,7 @@ def start_server() -> None:
     if HTTP_SERVER is not None:
         return
 
+    load_auth_token()
     HTTP_SERVER = ThreadingHTTPServer((HOST, PORT), BridgeRequestHandler)
     HTTP_THREAD = threading.Thread(
         target=HTTP_SERVER.serve_forever,
