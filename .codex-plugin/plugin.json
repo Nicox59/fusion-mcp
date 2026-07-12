@@ -1,6 +1,6 @@
 {
   "name": "fusion-mcp",
-  "version": "0.7.0",
+  "version": "0.8.8",
   "description": "Codex plugin that connects Autodesk Fusion 360 to a local MCP bridge.",
   "author": {
     "name": "Local developer"

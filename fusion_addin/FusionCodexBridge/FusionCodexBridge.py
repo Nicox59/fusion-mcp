@@ -5,6 +5,7 @@ import hmac
 import math
 import os
 import threading
+import time
 import traceback
 import uuid
 from difflib import SequenceMatcher
@@ -24,7 +25,8 @@ UI = APP.userInterface if APP else None
 HOST = "127.0.0.1"
 PORT = 19851
 EVENT_ID = "FusionCodexBridge.Dispatch"
-BRIDGE_VERSION = "0.7.0"
+BRIDGE_VERSION = "0.8.8"
+BRIDGE_PROTOCOL_VERSION = 1
 
 HTTP_SERVER: ThreadingHTTPServer | None = None
 HTTP_THREAD: threading.Thread | None = None
@@ -540,6 +542,62 @@ def serialize_sketch(sketch: adsk.fusion.Sketch, index: int) -> dict[str, Any]:
     }
 
 
+def serialize_profile(profile: adsk.fusion.Profile, index: int) -> dict[str, Any]:
+    area_cm2 = None
+    centroid_cm = None
+    try:
+        area_properties = profile.areaProperties()
+        area_cm2 = getattr(area_properties, "area", None)
+        centroid = getattr(area_properties, "centroid", None)
+        centroid_cm = point3d_data(centroid) if centroid else None
+    except Exception:
+        pass
+
+    bounding_box_cm = None
+    try:
+        bounding_box = profile.boundingBox
+        bounding_box_cm = {
+            "min": point3d_data(bounding_box.minPoint),
+            "max": point3d_data(bounding_box.maxPoint),
+        }
+    except Exception:
+        pass
+
+    loops = []
+    profile_curve_count = 0
+    try:
+        profile_loops = profile.profileLoops
+        for loop_index in range(profile_loops.count):
+            loop = profile_loops.item(loop_index)
+            curve_count = getattr(loop.profileCurves, "count", 0)
+            profile_curve_count += int(curve_count or 0)
+            loops.append(
+                {
+                    "index": loop_index,
+                    "isOuter": bool(getattr(loop, "isOuter", False)),
+                    "profileCurveCount": curve_count,
+                    "objectType": getattr(loop, "objectType", ""),
+                }
+            )
+    except Exception:
+        loops = []
+        profile_curve_count = 0
+
+    return {
+        "index": index,
+        "objectType": getattr(profile, "objectType", ""),
+        "entityToken": getattr(profile, "entityToken", ""),
+        "areaCm2": area_cm2,
+        "centroidCm": centroid_cm,
+        "boundingBoxCm": bounding_box_cm,
+        "loopCount": len(loops),
+        "outerLoopCount": sum(1 for loop in loops if loop["isOuter"]),
+        "innerLoopCount": sum(1 for loop in loops if not loop["isOuter"]),
+        "profileCurveCount": profile_curve_count,
+        "loops": loops,
+    }
+
+
 def point3d_data(point: adsk.core.Point3D | None) -> dict[str, float] | None:
     if point is None:
         return None
@@ -681,6 +739,7 @@ def get_status(_: dict[str, Any]) -> dict[str, Any]:
             "host": HOST,
             "port": PORT,
             "version": BRIDGE_VERSION,
+            "protocolVersion": BRIDGE_PROTOCOL_VERSION,
         },
         "fusion": {
             "hasActiveDocument": document is not None,
@@ -691,6 +750,61 @@ def get_status(_: dict[str, Any]) -> dict[str, Any]:
             "occurrenceCount": component_occurrence_count(root),
             "userParameterCount": design.userParameters.count if design else 0,
         },
+    }
+
+
+def reload_bridge_now(_: dict[str, Any]) -> dict[str, Any]:
+    if APP is None:
+        raise RuntimeError("Fusion application is unavailable.")
+
+    target = None
+    scripts = APP.scripts
+    for index in range(scripts.count):
+        candidate = scripts.item(index)
+        if candidate.name == "FusionCodexBridge" or candidate.id == "FusionCodexBridge":
+            target = candidate
+            break
+
+    if target is None:
+        raise RuntimeError("FusionCodexBridge add-in was not found in Fusion scripts.")
+
+    was_running = bool(target.isRunning)
+    if was_running:
+        target.stop()
+
+    time.sleep(0.5)
+    target.run()
+
+    return {
+        "ok": True,
+        "reloaded": True,
+        "scriptName": target.name,
+        "wasRunning": was_running,
+    }
+
+
+def schedule_bridge_reload(payload: dict[str, Any]) -> dict[str, Any]:
+    delay_seconds = payload_float(payload, "delay_seconds", 0.75)
+    delay_seconds = max(0.25, min(delay_seconds, 10.0))
+
+    def worker() -> None:
+        time.sleep(delay_seconds)
+        try:
+            result = MainThreadDispatcher.invoke(reload_bridge_now, {}, timeout_seconds=30.0)
+            log(f"Scheduled bridge reload completed: {json.dumps(json_safe(result), sort_keys=True)}")
+        except Exception:
+            log(f"Scheduled bridge reload failed:\n{traceback.format_exc()}")
+
+    threading.Thread(
+        target=worker,
+        name="FusionCodexBridgeReload",
+        daemon=True,
+    ).start()
+
+    return {
+        "ok": True,
+        "scheduled": True,
+        "delaySeconds": delay_seconds,
     }
 
 
@@ -950,6 +1064,142 @@ def list_mesh_bodies(_: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, "meshBodyCount": len(meshes), "meshBodies": meshes}
 
 
+def numeric_volume_cm3(value: Any) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def basic_printability_report(payload: dict[str, Any]) -> dict[str, Any]:
+    design = require_design()
+    root = design.rootComponent
+    min_volume_cm3 = payload_float(payload, "min_volume_cm3", 0.001)
+    include_hidden = payload_bool(payload, "include_hidden", False)
+
+    if min_volume_cm3 < 0:
+        raise RuntimeError("min_volume_cm3 must be greater than or equal to zero.")
+
+    bodies: list[dict[str, Any]] = []
+    meshes: list[dict[str, Any]] = []
+    printable_candidate_count = 0
+    blocking_issue_count = 0
+    skipped_hidden_count = 0
+
+    for index in range(root.bRepBodies.count):
+        body_data = serialize_body(root.bRepBodies.item(index), index)
+        if not body_data["isVisible"] and not include_hidden:
+            skipped_hidden_count += 1
+            continue
+
+        issues = []
+        warnings = []
+        volume_cm3 = numeric_volume_cm3(body_data.get("volumeCm3"))
+        if not body_data["isSolid"]:
+            issues.append("B-Rep body is open or surface-only; it is not a closed solid.")
+        if volume_cm3 <= min_volume_cm3:
+            issues.append(
+                f"Volume {volume_cm3:.6g} cm^3 is not greater than min_volume_cm3 {min_volume_cm3:.6g}."
+            )
+        if not body_data["isVisible"]:
+            warnings.append("Body is hidden; verify export selection before printing.")
+
+        is_candidate = len(issues) == 0
+        if is_candidate:
+            printable_candidate_count += 1
+        blocking_issue_count += len(issues)
+
+        bodies.append(
+            {
+                **body_data,
+                "kind": "brep",
+                "status": "printable_candidate" if is_candidate else "not_printable",
+                "issues": issues,
+                "warnings": warnings,
+                "recommendedNextStep": (
+                    "Ready for export-level checks; still validate orientation and scale in a slicer."
+                    if is_candidate
+                    else "Create a closed solid with positive thickness, or thicken/stitch/extrude the source geometry."
+                ),
+            }
+        )
+
+    for index in range(root.meshBodies.count):
+        mesh_data = serialize_mesh_body(root.meshBodies.item(index), index)
+        if not mesh_data["isVisible"] and not include_hidden:
+            skipped_hidden_count += 1
+            continue
+
+        issues = []
+        warnings = []
+        volume_cm3 = numeric_volume_cm3(mesh_data.get("volumeCm3"))
+        if not mesh_data["isClosed"]:
+            issues.append("Mesh is open; slicers need a watertight closed mesh.")
+        if not mesh_data["isOriented"]:
+            issues.append("Mesh is not consistently oriented.")
+        if volume_cm3 <= min_volume_cm3:
+            issues.append(
+                f"Volume {volume_cm3:.6g} cm^3 is not greater than min_volume_cm3 {min_volume_cm3:.6g}."
+            )
+        if not mesh_data["isVisible"]:
+            warnings.append("Mesh is hidden; verify export selection before printing.")
+
+        is_candidate = len(issues) == 0
+        if is_candidate:
+            printable_candidate_count += 1
+        blocking_issue_count += len(issues)
+
+        meshes.append(
+            {
+                **mesh_data,
+                "kind": "mesh",
+                "status": "printable_candidate" if is_candidate else "not_printable",
+                "issues": issues,
+                "warnings": warnings,
+                "recommendedNextStep": (
+                    "Ready for export-level checks; still validate orientation and scale in a slicer."
+                    if is_candidate
+                    else "Repair or rebuild the mesh so it is closed, oriented, and has real thickness/volume."
+                ),
+            }
+        )
+
+    checked_count = len(bodies) + len(meshes)
+    if printable_candidate_count == 0:
+        overall_status = "not_printable"
+    elif blocking_issue_count == 0:
+        overall_status = "basic_checks_pass"
+    else:
+        overall_status = "has_printable_candidates_with_issues"
+
+    recommendations = []
+    if checked_count == 0:
+        recommendations.append("No visible root solid or mesh bodies were found to check.")
+    if printable_candidate_count == 0 and checked_count > 0:
+        recommendations.append("Convert the design into closed solids or closed meshes with positive volume before export.")
+    if skipped_hidden_count:
+        recommendations.append("Hidden bodies were skipped; rerun with include_hidden=true if they should be considered.")
+
+    return {
+        "ok": True,
+        "scope": "root_component",
+        "documentName": APP.activeDocument.name if APP and APP.activeDocument else None,
+        "rootComponentName": root.name,
+        "minVolumeCm3": min_volume_cm3,
+        "includeHidden": include_hidden,
+        "overallStatus": overall_status,
+        "isLikelyPrintable": overall_status == "basic_checks_pass",
+        "printableCandidateCount": printable_candidate_count,
+        "blockingIssueCount": blocking_issue_count,
+        "checkedBodyCount": checked_count,
+        "skippedHiddenCount": skipped_hidden_count,
+        "bodies": bodies,
+        "meshBodies": meshes,
+        "recommendations": recommendations,
+        "note": "This is a basic geometry check only; final printability must be verified in a slicer.",
+    }
+
+
 def list_sketches(_: dict[str, Any]) -> dict[str, Any]:
     design = require_design()
     root = design.rootComponent
@@ -980,6 +1230,28 @@ def list_sketch_curves(payload: dict[str, Any]) -> dict[str, Any]:
         "sketchName": sketch.name,
         "curveCount": sketch.sketchCurves.count,
         "curves": curves,
+    }
+
+
+def list_sketch_profiles(payload: dict[str, Any]) -> dict[str, Any]:
+    design = require_design()
+    root = design.rootComponent
+    sketch_index = payload_int(payload, "sketch_index", 0)
+    max_items = max(1, payload_int(payload, "max_items", 200))
+    sketch = root_sketch_by_index(root, sketch_index)
+    profiles = []
+    returned_count = min(sketch.profiles.count, max_items)
+
+    for index in range(returned_count):
+        profiles.append(serialize_profile(sketch.profiles.item(index), index))
+
+    return {
+        "ok": True,
+        "sketch": serialize_sketch(sketch, sketch_index),
+        "profileCount": sketch.profiles.count,
+        "returnedCount": len(profiles),
+        "profiles": profiles,
+        "note": "Profile indexes are Fusion's current sketch profile order; complex SVGs may change order after edits.",
     }
 
 
@@ -1959,6 +2231,171 @@ def create_plate_with_holes(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def create_printable_svg_plate(payload: dict[str, Any]) -> dict[str, Any]:
+    design = require_design()
+    root = design.rootComponent
+    input_path = os.path.abspath(os.path.expanduser(str(payload.get("input_path", "")).strip()))
+    if not input_path or not os.path.exists(input_path):
+        raise RuntimeError(f"Input file not found: {input_path}")
+    if os.path.splitext(input_path)[1].lower() != ".svg":
+        raise RuntimeError("input_path must point to an .svg file.")
+
+    plate_width_cm = payload_float(payload, "plate_width_cm", 20.0)
+    plate_depth_cm = payload_float(payload, "plate_depth_cm", 10.0)
+    plate_thickness_cm = payload_float(payload, "plate_thickness_cm", 0.3)
+    feature_height_cm = payload_float(payload, "feature_height_cm", 0.08)
+    svg_scale = payload_float(payload, "svg_scale", 1.0)
+    svg_x_cm = payload_float(payload, "svg_x_cm", 0.0)
+    svg_y_cm = payload_float(payload, "svg_y_cm", 0.0)
+    min_profile_area_cm2 = payload_float(payload, "min_profile_area_cm2", 0.0)
+    max_profiles = payload_int(payload, "max_profiles", 200)
+    name = str(payload.get("name", "Printable SVG Plate")).strip() or "Printable SVG Plate"
+    mode = str(payload.get("mode", "raised_join")).strip().lower() or "raised_join"
+    profile_selection = str(payload.get("profile_selection", "all")).strip().lower() or "all"
+
+    if plate_width_cm <= 0 or plate_depth_cm <= 0 or plate_thickness_cm <= 0:
+        raise RuntimeError("plate_width_cm, plate_depth_cm, and plate_thickness_cm must be greater than zero.")
+    if feature_height_cm <= 0:
+        raise RuntimeError("feature_height_cm must be greater than zero.")
+    if svg_scale <= 0:
+        raise RuntimeError("svg_scale must be greater than zero.")
+    if max_profiles <= 0:
+        raise RuntimeError("max_profiles must be greater than zero.")
+    if min_profile_area_cm2 < 0:
+        raise RuntimeError("min_profile_area_cm2 must be greater than or equal to zero.")
+
+    modes = {
+        "raised_join": ("join", feature_height_cm),
+        "raised_new_body": ("new_body", feature_height_cm),
+        "engrave_cut": ("cut", -feature_height_cm),
+        "cut_through": ("cut", -(plate_thickness_cm + 0.01)),
+    }
+    if mode not in modes:
+        raise RuntimeError("mode must be one of: raised_join, raised_new_body, engrave_cut, cut_through.")
+    operation, distance_cm = modes[mode]
+    if profile_selection not in {"all", "largest", "area_desc", "outer_only"}:
+        raise RuntimeError("profile_selection must be one of: all, largest, area_desc, outer_only.")
+
+    plate_result = create_box(
+        {
+            "width_cm": plate_width_cm,
+            "depth_cm": plate_depth_cm,
+            "height_cm": plate_thickness_cm,
+            "name": name,
+        }
+    )
+    plate_body = root_body_by_index(root, int(plate_result["body"]["index"]))
+
+    planes = root.constructionPlanes
+    plane_input = planes.createInput()
+    plane_input.setByOffset(
+        root.xYConstructionPlane,
+        adsk.core.ValueInput.createByReal(plate_thickness_cm),
+    )
+    top_plane = planes.add(plane_input)
+    top_plane.name = f"{name} SVG plane"
+    try:
+        top_plane.isVisible = False
+    except Exception:
+        pass
+
+    sketch = root.sketches.add(top_plane)
+    sketch.name = f"{name} SVG"
+    imported = bool(sketch.importSVG(input_path, svg_x_cm, svg_y_cm, svg_scale))
+    if not imported:
+        try:
+            sketch.deleteMe()
+        except Exception:
+            pass
+        raise RuntimeError("Fusion failed to import the SVG file.")
+
+    profile_count = sketch.profiles.count
+    if profile_count < 1:
+        raise RuntimeError("The imported SVG did not create any closed profiles to extrude.")
+
+    raw_profile_indices = payload.get("profile_indices")
+    if raw_profile_indices is None:
+        profile_infos = [serialize_profile(sketch.profiles.item(index), index) for index in range(profile_count)]
+        selectable_profiles = [
+            profile
+            for profile in profile_infos
+            if numeric_volume_cm3(profile.get("areaCm2")) >= min_profile_area_cm2
+        ]
+        if profile_selection == "outer_only":
+            selectable_profiles = [profile for profile in selectable_profiles if int(profile.get("innerLoopCount") or 0) == 0]
+        if profile_selection in {"largest", "area_desc"}:
+            selectable_profiles.sort(
+                key=lambda profile: numeric_volume_cm3(profile.get("areaCm2")),
+                reverse=True,
+            )
+        if profile_selection == "largest":
+            selectable_profiles = selectable_profiles[:1]
+
+        selected_indices = [int(profile["index"]) for profile in selectable_profiles]
+        if not selected_indices:
+            raise RuntimeError(
+                "No SVG profiles matched profile_selection and min_profile_area_cm2. "
+                "Inspect the sketch with fusion_list_sketch_profiles or lower min_profile_area_cm2."
+            )
+    else:
+        if not isinstance(raw_profile_indices, list) or not raw_profile_indices:
+            raise RuntimeError("profile_indices must be a non-empty list of profile indexes when supplied.")
+        selected_indices = []
+        for raw_index in raw_profile_indices:
+            try:
+                selected_indices.append(int(raw_index))
+            except (TypeError, ValueError) as exc:
+                raise RuntimeError("profile_indices must contain integers.") from exc
+
+    if len(selected_indices) > max_profiles:
+        raise RuntimeError(
+            f"Selected {len(selected_indices)} profiles, which is greater than max_profiles {max_profiles}."
+        )
+
+    profiles = adsk.core.ObjectCollection.create()
+    for profile_index in selected_indices:
+        if profile_index < 0 or profile_index >= profile_count:
+            raise RuntimeError(f"profile index out of range. Available profiles: {profile_count}.")
+        profiles.add(sketch.profiles.item(profile_index))
+
+    extrudes = root.features.extrudeFeatures
+    extrude_input = extrudes.createInput(profiles, feature_operation_from_name(operation))
+    extrude_input.setDistanceExtent(False, adsk.core.ValueInput.createByReal(distance_cm))
+    feature = extrudes.add(extrude_input)
+    feature.name = f"{name} SVG {mode}"
+
+    result_bodies = []
+    for index in range(feature.bodies.count):
+        body = feature.bodies.item(index)
+        if mode == "raised_new_body":
+            body.name = f"{name} relief {index + 1}"
+        result_bodies.append(serialize_body(body, body_index_from_reference(root, body)))
+
+    return {
+        "ok": True,
+        "created": "printable_svg_plate",
+        "mode": mode,
+        "operation": operation,
+        "inputPath": input_path,
+        "plateBody": serialize_body(plate_body, body_index_from_reference(root, plate_body)),
+        "sketch": serialize_sketch(sketch, root.sketches.count - 1),
+        "constructionPlane": serialize_construction_plane(top_plane, root.constructionPlanes.count - 1),
+        "profileCount": profile_count,
+        "extrudedProfileCount": len(selected_indices),
+        "selectedProfileIndices": selected_indices,
+        "profileSelection": "manual" if raw_profile_indices is not None else profile_selection,
+        "minProfileAreaCm2": min_profile_area_cm2,
+        "featureName": feature.name,
+        "resultBodies": result_bodies,
+        "printabilityReport": basic_printability_report({"min_volume_cm3": 0.001, "include_hidden": False}),
+        "warning": (
+            "Nested SVG islands and holes may need profile_indices selection for exact logo semantics."
+            if raw_profile_indices is None and profile_count > len(selected_indices)
+            else ""
+        ),
+    }
+
+
 def create_cylinder(payload: dict[str, Any]) -> dict[str, Any]:
     design = require_design()
     root = design.rootComponent
@@ -2890,6 +3327,42 @@ def set_mesh_body_visibility(payload: dict[str, Any]) -> dict[str, Any]:
     mesh = root_mesh_by_index(root, mesh_index)
     mesh.isLightBulbOn = payload_bool(payload, "is_visible")
     return {"ok": True, "meshBody": serialize_mesh_body(mesh, mesh_index)}
+
+
+def set_mesh_body_appearance(payload: dict[str, Any]) -> dict[str, Any]:
+    design = require_design()
+    root = design.rootComponent
+    mesh_index = payload_int(payload, "mesh_index", 0)
+    mesh = root_mesh_by_index(root, mesh_index)
+    appearance_name = str(payload.get("appearance_name", "")).strip()
+
+    if not appearance_name:
+        raise RuntimeError("appearance_name is required.")
+
+    material_libraries = APP.materialLibraries
+    for library_index in range(material_libraries.count):
+        library = material_libraries.item(library_index)
+        appearance = library.appearances.itemByName(appearance_name)
+        if appearance:
+            mesh.appearance = appearance
+            return {
+                "ok": True,
+                "meshBody": serialize_mesh_body(mesh, mesh_index),
+                "appearance": appearance.name,
+                "library": library.name,
+            }
+
+    design_appearance = design.appearances.itemByName(appearance_name)
+    if design_appearance:
+        mesh.appearance = design_appearance
+        return {
+            "ok": True,
+            "meshBody": serialize_mesh_body(mesh, mesh_index),
+            "appearance": design_appearance.name,
+            "library": "document",
+        }
+
+    raise RuntimeError(f"Appearance not found: {appearance_name}")
 
 
 def delete_mesh_body(payload: dict[str, Any]) -> dict[str, Any]:
@@ -4543,6 +5016,51 @@ def set_camera(payload: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, "camera": serialize_camera(APP.activeViewport.camera)}
 
 
+def set_viewport_visual_style(payload: dict[str, Any]) -> dict[str, Any]:
+    if not APP or not APP.activeViewport:
+        raise RuntimeError("No active Fusion viewport is available.")
+    style_name = str(payload.get("style", "")).strip().lower()
+    style_map = {
+        "shaded": adsk.core.VisualStyles.ShadedVisualStyle,
+        "shaded_with_hidden_edges": adsk.core.VisualStyles.ShadedWithHiddenEdgesVisualStyle,
+        "shaded_with_visible_edges": adsk.core.VisualStyles.ShadedWithVisibleEdgesOnlyVisualStyle,
+        "wireframe": adsk.core.VisualStyles.WireframeVisualStyle,
+        "wireframe_with_hidden_edges": adsk.core.VisualStyles.WireframeWithHiddenEdgesVisualStyle,
+        "wireframe_with_visible_edges": adsk.core.VisualStyles.WireframeWithVisibleEdgesOnlyVisualStyle,
+    }
+    style = style_map.get(style_name)
+    if style is None:
+        raise RuntimeError(
+            "style must be one of: shaded, shaded_with_hidden_edges, shaded_with_visible_edges, "
+            "wireframe, wireframe_with_hidden_edges, wireframe_with_visible_edges."
+        )
+    APP.activeViewport.visualStyle = style
+    APP.activeViewport.refresh()
+    return {
+        "ok": True,
+        "style": style_name,
+        "visualStyle": str(APP.activeViewport.visualStyle),
+    }
+
+
+def toggle_mesh_face_groups(_: dict[str, Any]) -> dict[str, Any]:
+    if not UI:
+        raise RuntimeError("Fusion user interface is not available.")
+    command = UI.commandDefinitions.itemById("FacegroupsToggleCmd")
+    if not command:
+        raise RuntimeError("Fusion command FacegroupsToggleCmd is not available in this installation.")
+    command.execute()
+    adsk.doEvents()
+    if APP and APP.activeViewport:
+        APP.activeViewport.refresh()
+    return {
+        "ok": True,
+        "toggled": True,
+        "commandId": "FacegroupsToggleCmd",
+        "warning": "Fusion exposes this as a toggle command; query the UI if you need to know the current state.",
+    }
+
+
 def capture_viewport(payload: dict[str, Any]) -> dict[str, Any]:
     if not APP or not APP.activeViewport:
         raise RuntimeError("No active Fusion viewport is available.")
@@ -5045,6 +5563,82 @@ def export_stl(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def export_printable_stl(payload: dict[str, Any]) -> dict[str, Any]:
+    design = require_design()
+    root = design.rootComponent
+    output_path = os.path.abspath(os.path.expanduser(str(payload.get("output_path", "")).strip()))
+    overwrite = payload_bool(payload, "overwrite", False)
+    body_index = payload_int(payload, "body_index", -1)
+    allow_non_printable = payload_bool(payload, "allow_non_printable", False)
+    min_volume_cm3 = payload_float(payload, "min_volume_cm3", 0.001)
+
+    if not output_path:
+        raise RuntimeError("output_path is required.")
+    if os.path.splitext(output_path)[1].lower() != ".stl":
+        raise RuntimeError("output_path must end with .stl.")
+    if os.path.exists(output_path) and not overwrite:
+        raise RuntimeError(f"Refusing to overwrite existing file: {output_path}")
+    if min_volume_cm3 < 0:
+        raise RuntimeError("min_volume_cm3 must be greater than or equal to zero.")
+
+    output_dir = os.path.dirname(output_path)
+    if output_dir:
+        os.makedirs(output_dir, exist_ok=True)
+
+    if body_index >= 0:
+        body = root_body_by_index(root, body_index)
+        body_data = serialize_body(body, body_index)
+        issues = []
+        volume_cm3 = numeric_volume_cm3(body_data.get("volumeCm3"))
+        if not body_data["isSolid"]:
+            issues.append("Selected body is not a closed solid.")
+        if volume_cm3 <= min_volume_cm3:
+            issues.append(
+                f"Selected body volume {volume_cm3:.6g} cm^3 is not greater than min_volume_cm3 {min_volume_cm3:.6g}."
+            )
+        printability_report = {
+            "ok": True,
+            "scope": "body",
+            "body": body_data,
+            "overallStatus": "basic_checks_pass" if not issues else "not_printable",
+            "isLikelyPrintable": not issues,
+            "blockingIssueCount": len(issues),
+            "issues": issues,
+            "note": "This is a basic geometry check only; final printability must be verified in a slicer.",
+        }
+        export_target: Any = body
+    else:
+        printability_report = basic_printability_report(
+            {
+                "min_volume_cm3": min_volume_cm3,
+                "include_hidden": False,
+            }
+        )
+        export_target = root
+
+    if not bool(printability_report.get("isLikelyPrintable", False)) and not allow_non_printable:
+        raise RuntimeError(
+            "Printability checks did not pass. Re-run with allow_non_printable=true to export anyway. "
+            f"Status: {printability_report.get('overallStatus')}"
+        )
+
+    export_manager = design.exportManager
+    options = export_manager.createSTLExportOptions(export_target, output_path)
+    options.sendToPrintUtility = False
+    success = bool(export_manager.execute(options))
+
+    return {
+        "ok": success,
+        "exported": success,
+        "format": "stl",
+        "outputPath": output_path,
+        "target": "body" if body_index >= 0 else "root_component",
+        "bodyIndex": body_index if body_index >= 0 else None,
+        "allowNonPrintable": allow_non_printable,
+        "printabilityReport": printability_report,
+    }
+
+
 def import_step(payload: dict[str, Any]) -> dict[str, Any]:
     design = require_design()
     input_path = os.path.abspath(os.path.expanduser(str(payload.get("input_path", "")).strip()))
@@ -5123,6 +5717,47 @@ def import_dxf(payload: dict[str, Any]) -> dict[str, Any]:
         "inputPath": input_path,
         "createdCount": results.count,
         "created": created,
+    }
+
+
+def import_svg(payload: dict[str, Any]) -> dict[str, Any]:
+    design = require_design()
+    root = design.rootComponent
+    input_path = os.path.abspath(os.path.expanduser(str(payload.get("input_path", "")).strip()))
+    if not input_path or not os.path.exists(input_path):
+        raise RuntimeError(f"Input file not found: {input_path}")
+    if os.path.splitext(input_path)[1].lower() != ".svg":
+        raise RuntimeError("input_path must point to an .svg file.")
+    plane = resolve_sketch_plane(
+        root,
+        str(payload.get("plane_name", "xy")),
+        payload_int(payload, "construction_plane_index", -1),
+    )
+    name = str(payload.get("name", "Imported SVG")).strip() or "Imported SVG"
+    x_cm = payload_float(payload, "x_cm", 0.0)
+    y_cm = payload_float(payload, "y_cm", 0.0)
+    scale = payload_float(payload, "scale", 1.0)
+    if scale <= 0:
+        raise RuntimeError("scale must be greater than zero.")
+
+    sketch = root.sketches.add(plane)
+    sketch.name = name
+    imported = bool(sketch.importSVG(input_path, x_cm, y_cm, scale))
+    if not imported:
+        try:
+            sketch.deleteMe()
+        except Exception:
+            pass
+        raise RuntimeError("Fusion failed to import the SVG file.")
+    sketch_index = root.sketches.count - 1
+    return {
+        "ok": True,
+        "imported": True,
+        "format": "svg",
+        "inputPath": input_path,
+        "sketch": serialize_sketch(sketch, sketch_index),
+        "curveCount": sketch.sketchCurves.count,
+        "profileCount": sketch.profiles.count,
     }
 
 
@@ -5208,6 +5843,7 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
                             "host": HOST,
                             "port": PORT,
                             "version": BRIDGE_VERSION,
+                            "protocolVersion": BRIDGE_PROTOCOL_VERSION,
                         },
                     },
                 )
@@ -5272,8 +5908,16 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
 
             payload = self.read_json()
 
+            if self.path == "/bridge/reload":
+                self.write_json(202, schedule_bridge_reload(payload))
+                return
+
             if self.path == "/sketches/curves":
                 self.write_json(200, MainThreadDispatcher.invoke(list_sketch_curves, payload))
+                return
+
+            if self.path == "/sketches/profiles":
+                self.write_json(200, MainThreadDispatcher.invoke(list_sketch_profiles, payload))
                 return
 
             if self.path == "/sketches/inspect":
@@ -5286,6 +5930,10 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
 
             if self.path == "/entities/resolve-token":
                 self.write_json(200, MainThreadDispatcher.invoke(resolve_entity_token, payload))
+                return
+
+            if self.path == "/printability/report":
+                self.write_json(200, MainThreadDispatcher.invoke(basic_printability_report, payload))
                 return
 
             if self.path == "/parameters/all":
@@ -5382,6 +6030,10 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
 
             if self.path == "/helpers/plate-with-holes":
                 self.write_json(200, MainThreadDispatcher.invoke(create_plate_with_holes, payload))
+                return
+
+            if self.path == "/helpers/printable-svg-plate":
+                self.write_json(200, MainThreadDispatcher.invoke(create_printable_svg_plate, payload))
                 return
 
             if self.path == "/geometry/cylinder":
@@ -5494,6 +6146,10 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
 
             if self.path == "/meshes/visibility":
                 self.write_json(200, MainThreadDispatcher.invoke(set_mesh_body_visibility, payload))
+                return
+
+            if self.path == "/meshes/appearance":
+                self.write_json(200, MainThreadDispatcher.invoke(set_mesh_body_appearance, payload))
                 return
 
             if self.path == "/meshes/delete":
@@ -5760,6 +6416,14 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
                 self.write_json(200, MainThreadDispatcher.invoke(set_camera, payload))
                 return
 
+            if self.path == "/viewport/visual-style":
+                self.write_json(200, MainThreadDispatcher.invoke(set_viewport_visual_style, payload))
+                return
+
+            if self.path == "/viewport/mesh-face-groups/toggle":
+                self.write_json(200, MainThreadDispatcher.invoke(toggle_mesh_face_groups, payload))
+                return
+
             if self.path == "/viewport/capture":
                 self.write_json(200, MainThreadDispatcher.invoke(capture_viewport, payload))
                 return
@@ -5828,6 +6492,10 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
                 self.write_json(200, MainThreadDispatcher.invoke(export_stl, payload))
                 return
 
+            if self.path == "/exports/printable-stl":
+                self.write_json(200, MainThreadDispatcher.invoke(export_printable_stl, payload))
+                return
+
             if self.path == "/imports/step":
                 self.write_json(200, MainThreadDispatcher.invoke(import_step, payload))
                 return
@@ -5838,6 +6506,10 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
 
             if self.path == "/imports/dxf":
                 self.write_json(200, MainThreadDispatcher.invoke(import_dxf, payload))
+                return
+
+            if self.path == "/imports/svg":
+                self.write_json(200, MainThreadDispatcher.invoke(import_svg, payload))
                 return
 
             if self.path == "/exports/cad":

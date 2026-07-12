@@ -34,10 +34,10 @@ La meta realista es cubrir de forma segura y comprobada toda la API publica de F
 
 ### Estado de producto
 
-- [x] 157 tools MCP unicas
-- [x] Bridge fuente version `0.7.0`
+- [x] 166 tools MCP unicas
+- [x] Bridge fuente version `0.8.8`
 - [x] Instalacion automatica del servidor y add-in
-- [ ] Recargar `FusionCodexBridge` y confirmar `0.7.0` en `/health`
+- [x] Recargar `FusionCodexBridge` y confirmar `0.8.8` en `/health`
 - [ ] Ejecutar smoke tests reales de todas las familias de tools en Fusion
 - [ ] Alcanzar criterios de produccion definidos al final de este documento
 
@@ -58,9 +58,9 @@ La autenticacion debe ser transparente: en una instalacion existente solo se vue
 ### Versionado y compatibilidad
 
 - [x] Sincronizar version en bridge, manifiesto del add-in y `plugin.json`
-- [ ] Agregar version de protocolo al endpoint `/health`
-- [ ] Impedir que MCP use un bridge incompatible y entregar un error guiado
-- [ ] Activar el add-in al inicio o permitir configurarlo desde el instalador
+- [x] Agregar version de protocolo al endpoint `/health`
+- [x] Impedir que MCP use un bridge incompatible y entregar un error guiado
+- [x] Activar el add-in al inicio mediante `runOnStartup=true`
 - [ ] Detectar version de Fusion, Python embebido y capacidades preview
 - [ ] Agregar changelog y proceso de release
 - [ ] Agregar instalacion, actualizacion y desinstalacion idempotentes
@@ -69,9 +69,18 @@ La autenticacion debe ser transparente: en una instalacion existente solo se vue
 ### Pruebas y calidad
 
 - [ ] Crear tests unitarios para validadores, selectores y serializadores
-- [ ] Crear un bridge simulado para probar las 157 tools sin abrir Fusion
+- [ ] Crear un bridge simulado para probar las 166 tools sin abrir Fusion
+- [x] Crear primeros tests de contrato para autenticacion y wrappers MCP nuevas
+- [x] Crear test de metadata para sincronizar README, ROADMAP, versiones y protocolo
+- [x] Ejecutar smoke test real de `fusion_import_svg`, apariencia de mesh y viewport sobre Fusion `0.8.x`
+- [x] Ejecutar smoke test real de `fusion_printability_report` con caso no imprimible y solido imprimible
+- [x] Ejecutar smoke test real de `fusion_create_printable_svg_plate` con SVG simple y reporte imprimible
+- [x] Ejecutar smoke test real de `fusion_list_sketch_profiles` con SVG simple
+- [x] Ejecutar smoke test real de seleccion automatica `largest` con SVG de dos perfiles
+- [x] Ejecutar smoke test real de `fusion_export_printable_stl` con placa SVG y archivo STL
+- [x] Crear primer smoke test scriptable contra documento desechable: `scripts/smoke_printable_svg.py`
 - [ ] Crear tests de contrato MCP -> HTTP -> respuesta
-- [ ] Crear smoke tests contra un documento de Fusion desechable
+- [ ] Ampliar smoke tests contra documentos desechables para Design, Assembly, Sheet Metal, Mesh, CAM y Drawing
 - [ ] Crear fixtures para Design, Assembly, Sheet Metal, Mesh, CAM y Drawing
 - [ ] Probar errores, indices invalidos, documentos vacios y operaciones parciales
 - [ ] Agregar CI con compilacion, lint, type-check, rutas, schemas y documentacion
@@ -112,6 +121,7 @@ La autenticacion debe ser transparente: en una instalacion existente solo se vue
 - [x] `fusion_list_bodies`
 - [x] `fusion_list_sketches`
 - [x] `fusion_list_sketch_curves`
+- [x] `fusion_list_sketch_profiles`
 - [x] `fusion_list_components`
 - [x] `fusion_list_construction_planes`
 - [x] `fusion_list_construction_geometry`
@@ -235,6 +245,7 @@ La autenticacion debe ser transparente: en una instalacion existente solo se vue
 
 - [x] `fusion_export_step`
 - [x] `fusion_export_stl`
+- [x] `fusion_export_printable_stl`
 - [x] `fusion_import_step`
 - [x] `fusion_create_document`
 - [x] `fusion_activate_document`
@@ -244,6 +255,7 @@ La autenticacion debe ser transparente: en una instalacion existente solo se vue
 - [x] `fusion_close_document`
 - [x] `fusion_export_sketch_dxf`
 - [x] `fusion_import_dxf`
+- [x] `fusion_import_svg`
 - [x] `fusion_export_cad`
 - [x] `fusion_import_cad`
 - [x] crear documento nuevo
@@ -260,7 +272,9 @@ La autenticacion debe ser transparente: en una instalacion existente solo se vue
 - [x] acceso por nombre mediante resolucion a indices
 - [x] busqueda fuzzy
 - [x] `fusion_resolve_entity_token`
+- [x] `fusion_reload_bridge`
 - [x] `fusion_create_plate_with_holes`
+- [x] `fusion_create_printable_svg_plate`
 - [x] primer helper de alto nivel
 - [x] mensajes de error mas guiados
 - [x] operaciones compuestas tipo "placa con agujeros"
@@ -297,8 +311,10 @@ La autenticacion debe ser transparente: en una instalacion existente solo se vue
 #### Mesh
 
 - [x] `fusion_list_mesh_bodies`
+- [x] `fusion_printability_report`
 - [x] `fusion_rename_mesh_body`
 - [x] `fusion_set_mesh_body_visibility`
+- [x] `fusion_set_mesh_body_appearance`
 - [x] `fusion_delete_mesh_body`
 - [x] `fusion_import_mesh`
 - [x] `fusion_convert_mesh_to_brep` (API preview)
@@ -364,6 +380,8 @@ La autenticacion debe ser transparente: en una instalacion existente solo se vue
 
 - [x] `fusion_viewport_status`
 - [x] `fusion_set_camera`
+- [x] `fusion_set_viewport_visual_style`
+- [x] `fusion_toggle_mesh_face_groups`
 - [x] `fusion_capture_viewport`
 - [x] `fusion_start_local_render`
 - [x] `fusion_list_render_jobs`
@@ -485,6 +503,22 @@ Despues de completar P0, continuar con la cobertura funcional siguiente.
 - [ ] curvature, draft y thickness analysis donde exista API
 - [ ] secciones y named views
 - [ ] PMI, tolerancias y anotaciones 3D donde exista API
+
+### Arte, logos e impresion 3D
+
+- [x] helper compuesto inicial para placa con SVG imprimible: dimensiones de placa + altura de relieve/corte + modo single-material basico
+- [x] inspeccionar perfiles extruibles de SVG/sketch con areas, bounding boxes y loops para elegir `profile_indices`
+- [x] seleccion automatica inicial de perfiles SVG por modo (`all`, `largest`, `area_desc`, `outer_only`) y area minima
+- [ ] extender helper de placa con logo imprimible a imagen raster y modo multi-material
+- [ ] importar/calcar imagenes como referencia, canvas/decal o geometria, eligiendo automaticamente entre SVG, mesh y B-Rep segun el objetivo final
+- [ ] convertir calcos de imagen en cuerpos solidos imprimibles, no solo superficies o mallas abiertas de visualizacion
+- [x] primer reporte basico de imprimibilidad: cuerpos cerrados/manifold y volumen no cero
+- [x] exportar STL guiado por checks basicos de imprimibilidad
+- [ ] validar imprimibilidad antes de terminar: escala, unidades, altura minima de relieve, grosor minimo de trazos e islas desconectadas
+- [ ] generar variantes para slicer: relieve positivo, grabado negativo, stencil/corte pasante y multi-material por color
+- [ ] preparar exportacion STL/3MF con cuerpos nombrados por color/material, unidades correctas y orientacion sobre la cama
+- [x] avisar cuando una imagen/modelo es solo visual y no imprimible por malla abierta o volumen cero
+- [ ] proponer conversion a solido o textura/decal segun el uso
 
 ### Documentos y Fusion Team
 

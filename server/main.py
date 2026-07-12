@@ -11,6 +11,24 @@ from mcp.server.fastmcp import FastMCP
 
 DEFAULT_BRIDGE_URL = os.environ.get("FUSION_BRIDGE_URL", "http://127.0.0.1:19851").rstrip("/")
 DEFAULT_TIMEOUT_SECONDS = float(os.environ.get("FUSION_BRIDGE_TIMEOUT", "120"))
+EXPECTED_BRIDGE_PROTOCOL_VERSION = 1
+MINIMUM_BRIDGE_VERSION = "0.8.8"
+
+
+def parse_semver(version: str) -> tuple[int, int, int]:
+    parts = version.split(".")
+    numbers = []
+    for part in parts[:3]:
+        digits = ""
+        for character in part:
+            if character.isdigit():
+                digits += character
+            else:
+                break
+        numbers.append(int(digits or "0"))
+    while len(numbers) < 3:
+        numbers.append(0)
+    return tuple(numbers)  # type: ignore[return-value]
 
 
 def default_credentials_file() -> Path:
@@ -48,8 +66,12 @@ class FusionBridgeClient:
     def __init__(self, base_url: str, timeout_seconds: float) -> None:
         self.base_url = base_url
         self.timeout_seconds = timeout_seconds
+        self._compatibility_checked = False
 
     def request(self, method: str, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        if path not in {"/health", "/bridge/reload"}:
+            self.ensure_compatible()
+
         url = f"{self.base_url}{path}"
 
         try:
@@ -88,7 +110,50 @@ class FusionBridgeClient:
             error_message = data.get("error") or "Fusion bridge reported an unknown error."
             raise RuntimeError(str(error_message))
 
+        if path == "/bridge/reload":
+            self.reset_compatibility_check()
+
         return data
+
+    def ensure_compatible(self) -> None:
+        if self._compatibility_checked:
+            return
+
+        health = self.request("GET", "/health")
+        bridge = health.get("bridge", {})
+        if not isinstance(bridge, dict):
+            raise RuntimeError("Fusion bridge /health response did not include bridge metadata.")
+
+        bridge_version = str(bridge.get("version", "")).strip()
+        protocol_version = bridge.get("protocolVersion")
+        if protocol_version is None:
+            raise RuntimeError(
+                "Fusion bridge is missing protocolVersion. Re-run scripts/install-fusion-mcp.ps1, "
+                "restart or reopen Fusion, and confirm fusion_ping reports the installed bridge."
+            )
+        try:
+            protocol_number = int(protocol_version)
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError(f"Fusion bridge returned an invalid protocolVersion: {protocol_version!r}.") from exc
+
+        if protocol_number != EXPECTED_BRIDGE_PROTOCOL_VERSION:
+            raise RuntimeError(
+                "Fusion bridge protocol is incompatible with this MCP server. "
+                f"Expected {EXPECTED_BRIDGE_PROTOCOL_VERSION}, got {protocol_number}. "
+                "Re-run scripts/install-fusion-mcp.ps1 and reload FusionCodexBridge."
+            )
+
+        if not bridge_version or parse_semver(bridge_version) < parse_semver(MINIMUM_BRIDGE_VERSION):
+            raise RuntimeError(
+                "Fusion bridge version is older than this MCP server expects. "
+                f"Expected >= {MINIMUM_BRIDGE_VERSION}, got {bridge_version or 'unknown'}. "
+                "Re-run scripts/install-fusion-mcp.ps1 and reload FusionCodexBridge."
+            )
+
+        self._compatibility_checked = True
+
+    def reset_compatibility_check(self) -> None:
+        self._compatibility_checked = False
 
 
 def pretty(data: dict[str, Any]) -> str:
@@ -121,6 +186,13 @@ def fusion_ping() -> str:
 )
 def fusion_status() -> str:
     return pretty(client.request("GET", "/status"))
+
+
+@mcp.tool(
+    description="Schedules a restart of the FusionCodexBridge add-in so installed source changes are loaded."
+)
+def fusion_reload_bridge(delay_seconds: float = 0.75) -> str:
+    return pretty(client.request("POST", "/bridge/reload", {"delay_seconds": delay_seconds}))
 
 
 @mcp.tool(
@@ -214,6 +286,25 @@ def fusion_list_mesh_bodies() -> str:
 
 
 @mcp.tool(
+    description=(
+        "Reports basic 3D-printability checks for visible root B-Rep and mesh bodies: "
+        "closed solid/mesh state, positive volume, and blocking issues."
+    )
+)
+def fusion_printability_report(min_volume_cm3: float = 0.001, include_hidden: bool = False) -> str:
+    return pretty(
+        client.request(
+            "POST",
+            "/printability/report",
+            {
+                "min_volume_cm3": min_volume_cm3,
+                "include_hidden": include_hidden,
+            },
+        )
+    )
+
+
+@mcp.tool(
     description="Lists root-component sketches with names, visibility, and profile counts."
 )
 def fusion_list_sketches() -> str:
@@ -228,6 +319,25 @@ def fusion_list_sketch_curves(sketch_index: int = 0, max_items: int = 100) -> st
         client.request(
             "POST",
             "/sketches/curves",
+            {
+                "sketch_index": sketch_index,
+                "max_items": max_items,
+            },
+        )
+    )
+
+
+@mcp.tool(
+    description=(
+        "Lists extrudable profiles for a root-component sketch, including area, centroid, bounding box, "
+        "and loop counts. Use these indexes as profile_indices for SVG/logo helpers."
+    )
+)
+def fusion_list_sketch_profiles(sketch_index: int = 0, max_items: int = 200) -> str:
+    return pretty(
+        client.request(
+            "POST",
+            "/sketches/profiles",
             {
                 "sketch_index": sketch_index,
                 "max_items": max_items,
@@ -1221,6 +1331,17 @@ def fusion_set_mesh_body_visibility(is_visible: bool, mesh_index: int = 0) -> st
     )
 
 
+@mcp.tool(description="Assigns a named Fusion appearance to a root mesh body by index.")
+def fusion_set_mesh_body_appearance(appearance_name: str, mesh_index: int = 0) -> str:
+    return pretty(
+        client.request(
+            "POST",
+            "/meshes/appearance",
+            {"mesh_index": mesh_index, "appearance_name": appearance_name},
+        )
+    )
+
+
 @mcp.tool(description="Deletes a root mesh body by index.")
 def fusion_delete_mesh_body(mesh_index: int = 0) -> str:
     return pretty(client.request("POST", "/meshes/delete", {"mesh_index": mesh_index}))
@@ -1514,6 +1635,52 @@ def fusion_create_plate_with_holes(
                 "height_cm": height_cm,
                 "hole_diameter_cm": hole_diameter_cm,
                 "hole_centers_cm": hole_centers_cm,
+                "name": name,
+            },
+        )
+    )
+
+
+@mcp.tool(
+    description=(
+        "Creates a solid rectangular plate, imports an SVG on its top face, and extrudes SVG profiles "
+        "as raised relief, separate relief bodies, or cuts. All dimensions are centimeters."
+    )
+)
+def fusion_create_printable_svg_plate(
+    input_path: str,
+    plate_width_cm: float = 20.0,
+    plate_depth_cm: float = 10.0,
+    plate_thickness_cm: float = 0.3,
+    feature_height_cm: float = 0.08,
+    mode: str = "raised_join",
+    svg_scale: float = 1.0,
+    svg_x_cm: float = 0.0,
+    svg_y_cm: float = 0.0,
+    profile_indices: list[int] | None = None,
+    profile_selection: str = "all",
+    min_profile_area_cm2: float = 0.0,
+    max_profiles: int = 200,
+    name: str = "Printable SVG Plate",
+) -> str:
+    return pretty(
+        client.request(
+            "POST",
+            "/helpers/printable-svg-plate",
+            {
+                "input_path": input_path,
+                "plate_width_cm": plate_width_cm,
+                "plate_depth_cm": plate_depth_cm,
+                "plate_thickness_cm": plate_thickness_cm,
+                "feature_height_cm": feature_height_cm,
+                "mode": mode,
+                "svg_scale": svg_scale,
+                "svg_x_cm": svg_x_cm,
+                "svg_y_cm": svg_y_cm,
+                "profile_indices": profile_indices,
+                "profile_selection": profile_selection,
+                "min_profile_area_cm2": min_profile_area_cm2,
+                "max_profiles": max_profiles,
                 "name": name,
             },
         )
@@ -2442,6 +2609,25 @@ def fusion_set_camera(
     )
 
 
+@mcp.tool(
+    description=(
+        "Sets the active viewport visual style. style may be shaded, shaded_with_hidden_edges, "
+        "shaded_with_visible_edges, wireframe, wireframe_with_hidden_edges, or wireframe_with_visible_edges."
+    )
+)
+def fusion_set_viewport_visual_style(style: str = "shaded") -> str:
+    return pretty(client.request("POST", "/viewport/visual-style", {"style": style}))
+
+
+@mcp.tool(
+    description=(
+        "Toggles Fusion's mesh face group display. When enabled, Fusion may hide mesh appearances and show face-group colors."
+    )
+)
+def fusion_toggle_mesh_face_groups() -> str:
+    return pretty(client.request("POST", "/viewport/mesh-face-groups/toggle", {}))
+
+
 @mcp.tool(description="Renders the current viewport directly to a PNG, JPG, JPEG, TIFF, or BMP image file.")
 def fusion_capture_viewport(
     output_path: str,
@@ -2672,6 +2858,34 @@ def fusion_export_stl(output_path: str, overwrite: bool = False) -> str:
 
 
 @mcp.tool(
+    description=(
+        "Runs basic printability checks and exports the root component or one body to STL. "
+        "Set allow_non_printable true to export despite failed checks."
+    )
+)
+def fusion_export_printable_stl(
+    output_path: str,
+    body_index: int = -1,
+    overwrite: bool = False,
+    allow_non_printable: bool = False,
+    min_volume_cm3: float = 0.001,
+) -> str:
+    return pretty(
+        client.request(
+            "POST",
+            "/exports/printable-stl",
+            {
+                "output_path": output_path,
+                "body_index": body_index,
+                "overwrite": overwrite,
+                "allow_non_printable": allow_non_printable,
+                "min_volume_cm3": min_volume_cm3,
+            },
+        )
+    )
+
+
+@mcp.tool(
     description="Imports a STEP file into the active Fusion document."
 )
 def fusion_import_step(input_path: str) -> str:
@@ -2711,6 +2925,33 @@ def fusion_import_dxf(
                 "input_path": input_path,
                 "plane_name": plane_name,
                 "construction_plane_index": construction_plane_index,
+            },
+        )
+    )
+
+
+@mcp.tool(description="Imports an SVG into a new sketch on an origin or custom construction plane.")
+def fusion_import_svg(
+    input_path: str,
+    name: str = "Imported SVG",
+    plane_name: str = "xy",
+    construction_plane_index: int = -1,
+    x_cm: float = 0.0,
+    y_cm: float = 0.0,
+    scale: float = 1.0,
+) -> str:
+    return pretty(
+        client.request(
+            "POST",
+            "/imports/svg",
+            {
+                "input_path": input_path,
+                "name": name,
+                "plane_name": plane_name,
+                "construction_plane_index": construction_plane_index,
+                "x_cm": x_cm,
+                "y_cm": y_cm,
+                "scale": scale,
             },
         )
     )

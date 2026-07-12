@@ -9,12 +9,15 @@ Este proyecto contiene un plugin local para Codex y un add-in para Fusion 360. L
 - `.mcp.json`: indica a Codex como iniciar el servidor MCP local
 - `.vscode/mcp.json`: configuracion opcional para que VS Code muestre el servidor MCP en su interfaz
 
-El servidor MCP se comunica con el add-in de Fusion por HTTP autenticado. El instalador genera un token local privado y ambos procesos lo leen desde `%LOCALAPPDATA%\FusionMCP\credentials.json`; el add-in rechaza requests que no presenten el token. El add-in ejecuta el trabajo autorizado en el hilo principal de Fusion usando un evento personalizado.
+El servidor MCP se comunica con el add-in de Fusion por HTTP autenticado. El instalador genera un token local privado y ambos procesos lo leen desde `%LOCALAPPDATA%\FusionMCP\credentials.json`; el add-in rechaza requests que no presenten el token. El add-in ejecuta el trabajo autorizado en el hilo principal de Fusion usando un evento personalizado. El manifest instala `FusionCodexBridge` con `runOnStartup=true` para que el bridge arranque automaticamente al abrir Fusion.
+
+El endpoint `/health` devuelve la version del bridge y `protocolVersion`. El cliente MCP hace una comprobacion de compatibilidad antes de ejecutar tools normales y entrega un error guiado si Fusion sigue corriendo un add-in viejo; `fusion_ping` y `fusion_reload_bridge` quedan disponibles para diagnosticar y recargar.
 
 ## Herramientas que expone el MCP
 
 - `fusion_ping`
 - `fusion_status`
+- `fusion_reload_bridge`
 - `fusion_list_documents`
 - `fusion_active_design_summary`
 - `fusion_list_user_parameters`
@@ -24,8 +27,10 @@ El servidor MCP se comunica con el add-in de Fusion por HTTP autenticado. El ins
 - `fusion_list_bodies`
 - `fusion_list_surface_bodies`
 - `fusion_list_mesh_bodies`
+- `fusion_printability_report`
 - `fusion_list_sketches`
 - `fusion_list_sketch_curves`
+- `fusion_list_sketch_profiles`
 - `fusion_inspect_sketch`
 - `fusion_list_components`
 - `fusion_list_construction_planes`
@@ -70,6 +75,7 @@ El servidor MCP se comunica con el add-in de Fusion por HTTP autenticado. El ins
 - `fusion_trim_surfaces`
 - `fusion_rename_mesh_body`
 - `fusion_set_mesh_body_visibility`
+- `fusion_set_mesh_body_appearance`
 - `fusion_delete_mesh_body`
 - `fusion_import_mesh`
 - `fusion_convert_mesh_to_brep`
@@ -83,6 +89,7 @@ El servidor MCP se comunica con el add-in de Fusion por HTTP autenticado. El ins
 - `fusion_create_sheet_metal_rip`
 - `fusion_create_box`
 - `fusion_create_plate_with_holes`
+- `fusion_create_printable_svg_plate`
 - `fusion_create_cylinder`
 - `fusion_extrude_profile`
 - `fusion_create_hole`
@@ -147,6 +154,8 @@ El servidor MCP se comunica con el add-in de Fusion por HTTP autenticado. El ins
 - `fusion_activate_workspace`
 - `fusion_viewport_status`
 - `fusion_set_camera`
+- `fusion_set_viewport_visual_style`
+- `fusion_toggle_mesh_face_groups`
 - `fusion_capture_viewport`
 - `fusion_start_local_render`
 - `fusion_list_render_jobs`
@@ -164,9 +173,11 @@ El servidor MCP se comunica con el add-in de Fusion por HTTP autenticado. El ins
 - `fusion_inspect_timeline_dependencies`
 - `fusion_export_step`
 - `fusion_export_stl`
+- `fusion_export_printable_stl`
 - `fusion_import_step`
 - `fusion_export_sketch_dxf`
 - `fusion_import_dxf`
+- `fusion_import_svg`
 - `fusion_export_cad`
 - `fusion_import_cad`
 - `fusion_run_script`
@@ -177,24 +188,24 @@ Las tools de creacion de sketch pueden trabajar sobre planos de origen (`xy`, `x
 
 Las respuestas de inspeccion incluyen `entityToken` cuando Fusion lo soporta. `fusion_resolve_entity_token` permite recuperar la entidad y su indice actual despues de cambios en el timeline.
 
-Para agregar constraints o cotas, usa primero `fusion_list_sketch_curves` y `fusion_inspect_sketch`. `fusion_add_sketch_constraint` cubre horizontal, vertical, paralelo, perpendicular, igual, tangente, concentrico y colineal. `fusion_add_sketch_dimension` cubre longitud de linea, diametro y radio mediante expresiones de Fusion.
+Para agregar constraints o cotas, usa primero `fusion_list_sketch_curves` y `fusion_inspect_sketch`. `fusion_list_sketch_profiles` lista perfiles extruibles con area, centroide, bounding box y loops; usalo para elegir `profile_indices` cuando un SVG o logo complejo genera muchas regiones. `fusion_add_sketch_constraint` cubre horizontal, vertical, paralelo, perpendicular, igual, tangente, concentrico y colineal. `fusion_add_sketch_dimension` cubre longitud de linea, diametro y radio mediante expresiones de Fusion.
 
 `fusion_save_document` guarda una nueva version de un documento previamente guardado. Para el primer guardado o para crear una copia usa `fusion_list_cloud_projects` y luego `fusion_save_document_as` con el `project_id` y la ruta de una carpeta existente en Fusion Team.
 
 Las tools de timeline pueden afectar features y geometria dependiente. Conviene ejecutar `fusion_list_timeline` antes de suprimir o borrar un elemento.
 `fusion_inspect_timeline_dependencies` devuelve features enlazadas y relaciones entre parametros asociados al elemento.
 
-Los errores HTTP conservan ahora el mensaje detallado generado dentro de Fusion. Si el bridge no esta activo, Codex indica directamente como iniciar `FusionCodexBridge`.
+Los errores HTTP conservan ahora el mensaje detallado generado dentro de Fusion. Si el bridge no esta activo, Codex indica directamente como iniciar `FusionCodexBridge`. Despues de reinstalar cambios del add-in, `fusion_reload_bridge` programa un reinicio del bridge dentro de Fusion para cargar la version instalada; si Codex todavia no muestra tools nuevas, reinicia Codex o reabre el selector del plugin para refrescar el catalogo MCP.
 
 `fusion_thread_faces`, `fusion_thicken_faces` y `fusion_replace_faces` trabajan con indices obtenidos desde `fusion_list_body_topology`. Fusion no ofrece actualmente una API publica para crear Rib/Web; `RibFeatures` solo permite inspeccionar features existentes.
 
-`fusion_export_cad` y `fusion_import_cad` admiten `iges`, `sat` y `smt`. Para DXF se usan tools separadas porque el formato se aplica a sketches y planos 2D.
+`fusion_export_cad` y `fusion_import_cad` admiten `iges`, `sat` y `smt`. Para DXF se usan tools separadas porque el formato se aplica a sketches y planos 2D. `fusion_export_printable_stl` corre checks basicos de imprimibilidad antes de exportar STL del componente raiz o de un body especifico, y devuelve el reporte junto al archivo generado. `fusion_import_svg` importa un SVG a un sketch nuevo sobre un plano de origen o construccion, con desplazamiento y escala. Para una placa imprimible directa, `fusion_create_printable_svg_plate` crea una base rectangular solida, importa el SVG sobre la cara superior y extruye sus perfiles como relieve unido, relieve separado o corte. En SVG complejos puede usar `profile_selection` (`all`, `largest`, `area_desc`, `outer_only`) y `min_profile_area_cm2` para descartar ruido; `profile_indices` sigue disponible para seleccion manual exacta.
 
 Las operaciones dentro de componentes no raiz cubren caja, cilindro y extrude de perfiles. Para ensamblajes anidados usa `fusion_list_assembly_tree`: devuelve `fullPathName`, el selector estable que consumen las tools de inspeccion, creacion, movimiento y traslacion de occurrences anidados.
 
 Surface permite listar superficies, patch, stitch, unstitch, extend, ruled surface, trim, untrim y reutilizar `fusion_thicken_faces`. En `fusion_trim_surfaces`, usa primero `selected_cell_indices=[]` para obtener la vista previa de indices y luego repite la llamada con las celdas que deben eliminarse.
 
-Mesh permite importar STL/OBJ/3MF, inspeccionar y administrar bodies, ademas de convertir, reducir, reparar y combinar. Las cuatro operaciones de modificacion usan APIs preview de Autodesk y pueden no estar disponibles en todas las instalaciones; en ese caso la tool devuelve una instruccion guiada.
+Mesh permite importar STL/OBJ/3MF, inspeccionar y administrar bodies, asignar apariencias, ademas de convertir, reducir, reparar y combinar. `fusion_printability_report` revisa condiciones geometricas basicas para impresion 3D en cuerpos raiz visibles: B-Rep solido o mesh cerrada/orientada con volumen positivo. Sirve para detectar casos visuales como mallas abiertas con `volumeCm3` cero, pero la validacion final sigue siendo del slicer. `fusion_create_printable_svg_plate` devuelve ese reporte despues de crear la placa para evitar terminar con geometria solo visual. Las cuatro operaciones de modificacion usan APIs preview de Autodesk y pueden no estar disponibles en todas las instalaciones; en ese caso la tool devuelve una instruccion guiada.
 
 El mapeo inicial de Sheet Metal cubre reglas, activacion de reglas, hem abierto y rip sobre un cuerpo de chapa existente. Autodesk no expone actualmente creacion de base flange/flange en la API publica.
 
@@ -204,13 +215,37 @@ Flujo CAM recomendado: crea o inspecciona un setup, consulta `fusion_list_cam_st
 
 Drawing permite inspeccionar el documento/hoja activa y exportar todas las hojas o un rango a PDF. La API publica de Drawing no expone todavia una coleccion completa para crear y editar programaticamente todas las hojas, vistas y anotaciones.
 
-Render/Animation incluye lectura y control de camara, capturas del viewport, render local asincrono y seguimiento de jobs. `fusion_capture_parameter_animation` interpola expresiones de un parametro, puede orbitar la camara, escribe una secuencia PNG y restaura el parametro/camara originales; el ensamblado final de video queda fuera de Fusion.
+Render/Animation incluye lectura y control de camara, control de estilo visual del viewport, capturas del viewport, render local asincrono y seguimiento de jobs. `fusion_toggle_mesh_face_groups` permite apagar/encender la visualizacion de grupos de caras de malla cuando Fusion oculta materiales y muestra colores de face groups. `fusion_capture_parameter_animation` interpola expresiones de un parametro, puede orbitar la camara, escribe una secuencia PNG y restaura el parametro/camara originales; el ensamblado final de video queda fuera de Fusion.
 
 `fusion_list_workspaces` y `fusion_activate_workspace` permiten descubrir y activar workspaces por ID. En Simulation esto solo cubre navegacion: Autodesk no publica actualmente un modelo de API para crear y resolver estudios equivalente a `adsk.cam`.
 
 `fusion_split_body` hoy usa como herramienta de corte un plano de origen o un plano de construccion existente. Mas adelante se puede extender a perfiles, caras o cuerpos como splitting tool.
 
 `fusion_draft_faces` aplica draft sobre caras de un body usando un plano neutral. Lo normal es usar `fusion_list_body_topology` primero para obtener los `face_indices`.
+
+## Pruebas locales
+
+Para correr las pruebas unitarias y de contrato disponibles sin abrir Fusion:
+
+```powershell
+python -m unittest discover -s tests
+```
+
+Ese conjunto tambien verifica que la lista de tools del README, el conteo del ROADMAP, la version del bridge/plugin/manifest y el protocolo MCP queden sincronizados.
+
+Para una verificacion rapida de sintaxis en los dos entrypoints Python principales:
+
+```powershell
+python -m py_compile server/main.py fusion_addin/FusionCodexBridge/FusionCodexBridge.py
+```
+
+Para correr el smoke test real de impresion 3D contra Fusion abierto con el bridge activo:
+
+```powershell
+python .\scripts\smoke_printable_svg.py
+```
+
+Ese smoke test crea un documento desechable, genera una placa desde SVG, exporta un STL con `fusion_export_printable_stl`, verifica que el archivo exista y cierra el documento sin guardar. Los artefactos quedan en `scratch/fusion-smoke`.
 
 ## Requisitos
 
@@ -331,6 +366,7 @@ Si no quieres usar el instalador, puedes hacer el proceso a mano:
 - Si VS Code muestra `No MCP Servers found`, ejecuta **Developer: Reload Window** y luego vuelve a usar **MCP: List Servers**.
 - No busques `fusion-local` en el Marketplace de extensiones de VS Code. Es un servidor MCP local, no una extension del marketplace.
 - Si Codex ve el servidor pero las acciones contra Fusion fallan, verifica que `http://127.0.0.1:19851/health` responda con `"ok": true`.
+- Si Codex informa que el bridge es incompatible o falta `protocolVersion`, ejecuta `powershell -ExecutionPolicy Bypass -File .\scripts\install-fusion-mcp.ps1` y luego `fusion_reload_bridge` o reinicia Fusion.
 - Si recibes `Unauthorized Fusion MCP request`, vuelve a ejecutar el instalador y reinicia Codex y el add-in para que ambos usen la misma credencial.
 - No copies ni publiques `%LOCALAPPDATA%\FusionMCP\credentials.json`; el instalador nunca muestra el token.
 

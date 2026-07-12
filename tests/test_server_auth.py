@@ -14,8 +14,11 @@ class FakeResponse:
     is_error = False
     reason_phrase = "OK"
 
-    def json(self) -> dict[str, bool]:
-        return {"ok": True}
+    def __init__(self, payload: dict[str, object] | None = None) -> None:
+        self.payload = payload or {"ok": True}
+
+    def json(self) -> dict[str, object]:
+        return self.payload
 
 
 class AuthenticationTests(unittest.TestCase):
@@ -60,6 +63,27 @@ class AuthenticationTests(unittest.TestCase):
         ) as request:
             self.assertEqual(client.request("GET", "/health"), {"ok": True})
         self.assertEqual(request.call_args.kwargs["headers"], {"Authorization": f"Bearer {'c' * 64}"})
+
+    def test_client_rejects_bridge_without_protocol_version(self) -> None:
+        client = FusionBridgeClient("http://127.0.0.1:19851", 5)
+        health = FakeResponse({"ok": True, "bridge": {"version": "0.8.7"}})
+        with patch.dict(os.environ, {"FUSION_MCP_TOKEN": "d" * 64}, clear=False), patch(
+            "server.main.httpx.request",
+            return_value=health,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "missing protocolVersion"):
+                client.request("GET", "/status")
+
+    def test_client_allows_compatible_bridge_after_preflight(self) -> None:
+        client = FusionBridgeClient("http://127.0.0.1:19851", 5)
+        health = FakeResponse({"ok": True, "bridge": {"version": "0.8.8", "protocolVersion": 1}})
+        status = FakeResponse({"ok": True, "status": "ready"})
+        with patch.dict(os.environ, {"FUSION_MCP_TOKEN": "e" * 64}, clear=False), patch(
+            "server.main.httpx.request",
+            side_effect=[health, status],
+        ) as request:
+            self.assertEqual(client.request("GET", "/status"), {"ok": True, "status": "ready"})
+        self.assertEqual(request.call_count, 2)
 
 
 if __name__ == "__main__":
